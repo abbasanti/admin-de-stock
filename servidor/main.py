@@ -5,11 +5,16 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
+try:
+    from pydantic import field_validator
+except ImportError:   # Android trae pydantic 1
+    from pydantic import validator as field_validator
 
 BASE = Path(__file__).parent
+RES = Path(os.getenv("APP_DIR") or BASE)   # schema.sql y web/
 DATA = Path(os.getenv("DATA_DIR", str(BASE / "data")))
 UPLOADS = DATA / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
@@ -20,6 +25,7 @@ CENTRAL_OPEN = os.getenv("CENTRAL_SIN_CLAVE", "1") == "1"
 
 PERMS = {
     "faltantes": "Avisar faltantes de stock",
+    "local": "Revisar stock en el local",
     "deposito": "Revisar en depósito",
     "proveedor": "Armar y enviar pedidos al proveedor",
     "recibir": "Marcar mercadería recibida",
@@ -30,7 +36,17 @@ PERMS = {
     "clientes": "Crear clientes y subclientes",
     "historial": "Ver historial",
     "config": "Configuración",
+    "notif_faltantes": "Recibir avisos de faltantes",
+    "notif_compras": "Recibir avisos de pedidos a proveedores y aprobaciones",
 }
+ALL = [p for p in PERMS if not p.startswith("notif_")]
+# (nombre, permisos, acceso total, no editable)
+DEFAULT_ROLES = (
+    ("Desarrollador", ALL, 1, 1),
+    ("Jefe", ALL + ["notif_compras"], 1, 0),
+    ("Caja", ["faltantes", "local", "recibir", "facturas"], 0, 0),
+    ("Repositor", ["faltantes", "local", "deposito", "proveedor", "facturas", "notif_faltantes"], 0, 0),
+)
 ALLOWED_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".xlsx", ".xls", ".docx", ".csv", ".txt"}
 MAX_UPLOAD = 25 * 1024 * 1024
 VERSION = int(time.time())
@@ -74,12 +90,16 @@ def setting(c, key):
 
 
 # ---------- Usuarios y permisos ----------
-def hash_pass(p: str, salt: Optional[bytes] = None) -> str:
+def hash_pass(p: str, salt: Optional[bytes] = None, method: Optional[str] = None) -> str:
     salt = salt or secrets.token_bytes(16)
-    return salt.hex() + "$" + hashlib.scrypt(p.encode(), salt=salt, n=2 ** 14, r=8, p=1).hex()
+    method = method or ("s" if hasattr(hashlib, "scrypt") else "p")
+    if method == "s":
+        return salt.hex() + "$" + hashlib.scrypt(p.encode(), salt=salt, n=2 ** 14, r=8, p=1).hex()
+    return salt.hex() + "$p" + hashlib.pbkdf2_hmac("sha256", p.encode(), salt, 300_000).hex()
 
 def check_pass(p: str, stored: str) -> bool:
-    return hmac.compare_digest(hash_pass(p, bytes.fromhex(stored.split("$")[0])), stored)
+    salt, digest = stored.split("$")
+    return hmac.compare_digest(hash_pass(p, bytes.fromhex(salt), "p" if digest.startswith("p") else "s"), stored)
 
 def is_central(req: Request) -> bool:
     """Navegador abierto en la misma máquina que el servidor, sin proxy en el medio."""
@@ -108,18 +128,20 @@ def actor(req: Request) -> dict:
     token = req.headers.get("x-token")
     if token:
         with tx() as c:
-            u = c.execute("""SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+            u = c.execute("""SELECT u.*, r.perms role_perms, r.admin role_admin, r.name role FROM sessions s
+                             JOIN users u ON u.id=s.user_id LEFT JOIN roles r ON r.id=u.role_id
                              WHERE s.token=? AND s.expires_at>datetime('now') AND u.active=1""", (token_hash(token),)).fetchone()
         if not u:
             raise HTTPException(401, "La sesión venció, volvé a ingresar")
-        admin = bool(u["admin_red"]) and (central or is_lan(req))
-        return {"id": u["id"], "name": u["name"], "admin": admin, "central": central,
-                "perms": set(PERMS) if admin else set(json.loads(u["perms"]))}
+        admin = bool(u["role_admin"]) and (central or is_lan(req))
+        perms = set(json.loads(u["role_perms"] or "[]"))
+        return {"id": u["id"], "name": u["name"], "role": u["role"], "admin": admin, "central": central,
+                "perms": perms | set(ALL) if admin else perms}
     if central:
         with tx() as c:
-            no_admin = not c.execute("SELECT 1 FROM users WHERE admin_red=1 AND active=1").fetchone()
+            no_admin = not c.execute("SELECT 1 FROM users u JOIN roles r ON r.id=u.role_id WHERE r.admin=1 AND u.active=1").fetchone()
         if CENTRAL_OPEN or no_admin:
-            return {"id": None, "name": "Computadora central", "admin": True, "central": True, "perms": set(PERMS)}
+            return {"id": None, "name": "Computadora central", "admin": True, "central": True, "role": None, "perms": set(PERMS)}
     raise HTTPException(401, "Ingresá con tu usuario")
 
 def need(*perms):
@@ -150,7 +172,6 @@ class Product(BaseModel):
     quantity: Optional[int] = Field(None, ge=1, le=1_000_000)
 
     @field_validator("description")
-    @classmethod
     def not_blank(cls, v):
         if not v.strip():
             raise ValueError("Falta el producto")
@@ -160,7 +181,7 @@ class ItemIn(Product):
     missing_quantity: Optional[int] = Field(0, ge=0, le=1_000_000)
 
 class ReqIn(Product):
-    route: str = "deposito"
+    route: str = "local"
 
 class LineIn(Product):
     supplier_id: Optional[int] = None
@@ -173,9 +194,13 @@ class UserIn(BaseModel):
     username: str
     name: str
     password: Optional[str] = None
-    perms: list[str] = []
-    admin_red: bool = False
+    role_id: int
     active: bool = True
+
+class RoleIn(BaseModel):
+    name: str
+    perms: list[str] = []
+    admin: bool = False
 
 class CustomerIn(BaseModel):
     name: str
@@ -232,6 +257,8 @@ def purge():
     with tx() as c:
         days = int(setting(c, "history_retention_days"))
         c.execute("DELETE FROM sessions WHERE expires_at<datetime('now')")
+        c.execute("DELETE FROM notices WHERE created_at<datetime('now','-30 days')")
+        c.execute("DELETE FROM ops WHERE created_at<datetime('now','-90 days')")
         if days <= 0:
             return
         old = "closed_at IS NOT NULL AND closed_at < datetime('now',?)"
@@ -245,10 +272,47 @@ def purge():
         used = {r[0] for r in c.execute("SELECT file FROM photos")}
     remove_files(f for f in files if f not in used)
 
+def migrate(path):
+    """Crea la base o actualiza la de una versión anterior (también la de un respaldo viejo)."""
+    schema = (RES / "schema.sql").read_text(encoding="utf-8")
+    c = sqlite3.connect(path, timeout=30)
+    try:
+        def columns(t):
+            return [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
+        old = bool(columns("users")) and "role_id" not in columns("users")
+        c.execute("PRAGMA foreign_keys = OFF")
+        with c:
+            table = c.execute("SELECT sql FROM sqlite_master WHERE name='requests'").fetchone()
+            if table and "pendiente_local" not in table[0]:
+                # SQLite no deja cambiar un CHECK: se rehace la tabla con los estados nuevos.
+                new = re.search(r"CREATE TABLE IF NOT EXISTS requests \(.*?\);", schema, re.S).group(0)
+                c.execute(new.replace("IF NOT EXISTS requests", "requests_new"))
+                cols = ",".join(columns("requests"))
+                c.execute(f"INSERT INTO requests_new({cols}) SELECT {cols} FROM requests")
+                c.execute("DROP TABLE requests")
+                c.execute("ALTER TABLE requests_new RENAME TO requests")
+            if old:
+                c.execute("ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES roles(id)")
+        c.executescript(schema)
+        with c:
+            if not c.execute("SELECT 1 FROM roles").fetchone():
+                for name, perms, admin, fixed in DEFAULT_ROLES:
+                    c.execute("INSERT INTO roles(name,perms,admin,fixed) VALUES(?,?,?,?)", (name, json.dumps(perms), admin, fixed))
+            if old:
+                ids = dict(c.execute("SELECT name,id FROM roles"))
+                for uid, admin, perms in c.execute("SELECT id,admin_red,perms FROM users").fetchall():
+                    p = set(json.loads(perms))
+                    role = "Jefe" if admin else "Repositor" if p & {"deposito", "proveedor"} else "Caja"
+                    c.execute("UPDATE users SET role_id=? WHERE id=?", (ids[role], uid))
+                # Ahora la aprobación se pide solo cuando hay dudas.
+                c.execute("UPDATE settings SET value='0' WHERE key='approval_required'")
+    finally:
+        c.close()
+
 @asynccontextmanager
 async def lifespan(app):
+    migrate(DB)
     with tx() as c:
-        c.executescript((BASE / "schema.sql").read_text(encoding="utf-8"))
         c.execute("PRAGMA journal_mode=WAL")
 
     async def loop():
@@ -268,7 +332,22 @@ api = APIRouter(prefix="/api")
 @app.middleware("http")
 async def track_changes(request: Request, call_next):
     global VERSION
+    op = request.headers.get("x-op-id", "")[:64] if request.method != "GET" else ""
+    if op:
+        try:   # la respuesta guardada solo se entrega a alguien identificado
+            actor(request)
+        except HTTPException as e:
+            return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+        with tx() as c:
+            done = c.execute("SELECT response FROM ops WHERE id=?", (op,)).fetchone()
+        if done:
+            return Response(done[0], media_type="application/json")
     resp = await call_next(request)
+    if op and resp.status_code < 300:
+        data = b"".join([chunk async for chunk in resp.body_iterator])
+        with tx() as c:
+            c.execute("INSERT OR IGNORE INTO ops(id,response) VALUES(?,?)", (op, data.decode()))
+        resp = Response(data, resp.status_code, media_type="application/json")
     if request.method != "GET" and resp.status_code < 300 and not request.url.path.endswith(("/login", "/logout", "/link")):
         VERSION += 1
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -318,19 +397,69 @@ def me(a: dict = Depends(actor)):
 def version(a: dict = Depends(actor)):
     return {"v": VERSION}
 
+def notify(c, perm, title, body, a):
+    insert(c, "notices", perm=perm, title=title, body=body, author=a["id"])
+
+def label(r):
+    q = r["quantity"]
+    return " ".join(x for x in (r["description"], r["brand"], f"x {q}" if q else None) if x)
+
+def notices_for(perms, after, author=None):
+    marks = ",".join("?" * len(perms)) or "''"
+    with tx() as c:
+        last = c.execute("SELECT COALESCE(MAX(id),0) FROM notices").fetchone()[0]
+        found = [] if after < 0 else rows(c, f"""SELECT id,title,body FROM notices WHERE id>? AND perm IN ({marks})
+                    AND author IS NOT ? ORDER BY id DESC LIMIT 10""", (after, *perms, author))
+    return {"last": last, "notices": found[::-1]}
+
+@api.get("/notices")
+def notices(after: int = -1, a: dict = Depends(actor)):
+    return notices_for(sorted(a["perms"]), after, a["id"])
+
 @api.get("/users", dependencies=[Depends(admin_only)])
 def users():
     with tx() as c:
-        us = rows(c, "SELECT id,username,name,perms,admin_red,active FROM users ORDER BY name")
-    return {"perms": PERMS, "users": [{**u, "perms": json.loads(u["perms"])} for u in us]}
+        us = rows(c, "SELECT id,username,name,role_id,active FROM users ORDER BY name")
+        rs = rows(c, "SELECT * FROM roles ORDER BY id")
+    return {"perms": PERMS, "users": us, "roles": [{**r, "perms": json.loads(r["perms"])} for r in rs]}
 
-def user_fields(b: UserIn):
+def role_fields(b: RoleIn):
+    if not b.name.strip():
+        raise HTTPException(400, "Falta el nombre del rol")
+    return dict(name=b.name.strip(), admin=int(b.admin), perms=json.dumps([p for p in b.perms if p in PERMS]))
+
+def editable_role(c, rid):
+    if one(c, "roles", rid, "Ese rol no existe")["fixed"]:
+        raise HTTPException(400, "El rol de desarrollador no se cambia")
+
+@api.post("/roles", dependencies=[Depends(admin_only)])
+def new_role(b: RoleIn):
+    with tx() as c:
+        return {"id": insert(c, "roles", **role_fields(b))}
+
+@api.put("/roles/{rid}", dependencies=[Depends(admin_only)])
+def edit_role(rid: int, b: RoleIn):
+    with tx() as c:
+        editable_role(c, rid)
+        update(c, "roles", rid, **role_fields(b))
+    return {"ok": True}
+
+@api.delete("/roles/{rid}", dependencies=[Depends(admin_only)])
+def del_role(rid: int):
+    with tx() as c:
+        editable_role(c, rid)
+        if c.execute("SELECT 1 FROM users WHERE role_id=?", (rid,)).fetchone():
+            raise HTTPException(400, "Hay usuarios con ese rol")
+        c.execute("DELETE FROM roles WHERE id=?", (rid,))
+    return {"ok": True}
+
+def user_fields(c, b: UserIn):
     if not b.username.strip() or not b.name.strip():
         raise HTTPException(400, "Completá usuario y nombre")
     if b.password is not None and b.password != "" and len(b.password) < 6:
         raise HTTPException(400, "La clave necesita al menos 6 caracteres")
-    d = dict(username=b.username.strip(), name=b.name.strip(), admin_red=int(b.admin_red),
-             active=int(b.active), perms=json.dumps([p for p in b.perms if p in PERMS]))
+    one(c, "roles", b.role_id, "Elegí un rol")
+    d = dict(username=b.username.strip(), name=b.name.strip(), role_id=b.role_id, active=int(b.active))
     if b.password:
         d["pass_hash"] = hash_pass(b.password)
     return d
@@ -340,13 +469,13 @@ def new_user(b: UserIn):
     if not b.password:
         raise HTTPException(400, "Falta la clave")
     with tx() as c:
-        return {"id": insert(c, "users", **user_fields(b))}
+        return {"id": insert(c, "users", **user_fields(c, b))}
 
 @api.put("/users/{uid}", dependencies=[Depends(admin_only)])
 def edit_user(uid: int, b: UserIn):
     with tx() as c:
         one(c, "users", uid)
-        d = user_fields(b)
+        d = user_fields(c, b)
         update(c, "users", uid, **d)
         if "pass_hash" in d or not b.active:
             c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
@@ -426,7 +555,8 @@ def new_supplier(b: NameIn):
 
 # ---------- Faltantes ----------
 # Quién puede editar o eliminar un faltante según la etapa en que está.
-STAGE_PERMS = {"pendiente_deposito": ("faltantes", "deposito"),
+STAGE_PERMS = {"pendiente_local": ("faltantes", "local"),
+               "pendiente_deposito": ("faltantes", "deposito"),
                "pendiente_proveedor": ("faltantes", "proveedor"),
                "en_pedido": ("proveedor",)}
 
@@ -451,7 +581,7 @@ def item_supplied(c, item_id):
 
 def close_request(c, r, status, a):
     update(c, "requests", r["id"], status=status, closed_at=now(c), closed_by=a["name"])
-    if status in ("resuelto_deposito", "recibido"):
+    if status in ("resuelto_local", "resuelto_deposito", "recibido"):
         item_supplied(c, r["item_id"])
 
 @api.get("/requests")
@@ -470,13 +600,40 @@ def list_requests(a: dict = Depends(actor)):
         r["brand_times"], r["brand_units"] = stats.get((r["brand"] or "").strip().lower(), (0, 0))
     return rs
 
+def to_approval(c, r, question, a):
+    if r["status"] == "en_pedido":
+        update(c, "requests", r["id"], approval="pendiente", answer=None, answered_by=None, question=question)
+    else:
+        update(c, "requests", r["id"], status="pendiente_proveedor", approval="pendiente", answer=None,
+               answered_by=None, question=question)
+    notify(c, "notif_compras", "Aprobación pendiente", label(r), a)
+
 @api.post("/requests")
 def new_request(b: ReqIn, a: dict = Depends(need("faltantes"))):
-    if b.route not in ("deposito", "proveedor"):
+    if b.route not in ("local", "deposito", "proveedor", "aprobacion"):
         raise HTTPException(400)
     with tx() as c:
-        return {"id": insert(c, "requests", description=b.description, brand=clean(b.brand), specs=clean(b.specs),
-                             quantity=b.quantity, status="pendiente_" + b.route, created_by=a["name"])}
+        status = "pendiente_proveedor" if b.route == "aprobacion" else "pendiente_" + b.route
+        rid = insert(c, "requests", description=b.description, brand=clean(b.brand), specs=clean(b.specs),
+                     quantity=b.quantity, status=status, created_by=a["name"])
+        r = one(c, "requests", rid)
+        notify(c, "notif_faltantes", "Faltante de stock", label(r), a)
+        if b.route == "aprobacion":
+            to_approval(c, r, "¿Hacemos el pedido de este producto?", a)
+    return {"id": rid}
+
+@api.post("/requests/{rid}/local")
+def local_check(rid: int, found: bool, a: dict = Depends(need("local"))):
+    with tx() as c:
+        r = open_request(c, rid)
+        if r["status"] != "pendiente_local":
+            raise HTTPException(400, "Ya fue revisado")
+        if found:
+            close_request(c, r, "resuelto_local", a)
+        else:
+            update(c, "requests", rid, status="pendiente_deposito")
+            notify(c, "notif_faltantes", "Buscar en depósito", label(r), a)
+    return {"ok": True}
 
 def changes_order(old, b: Product):
     """Cambió el producto o subió la cantidad: la aprobación anterior ya no vale."""
@@ -506,9 +663,9 @@ def delete_request(rid: int, a: dict = Depends(actor)):
 def restore_request(rid: int, a: dict = Depends(actor)):
     with tx() as c:
         r = one(c, "requests", rid)
-        if r["status"] not in ("anulado", "rechazado", "resuelto_deposito"):
+        if r["status"] not in ("anulado", "rechazado", "resuelto_local", "resuelto_deposito"):
             raise HTTPException(400, "Ese faltante no se puede reabrir")
-        status = "pendiente_deposito" if r["status"] == "resuelto_deposito" else "pendiente_proveedor"
+        status = {"resuelto_local": "pendiente_local", "resuelto_deposito": "pendiente_deposito"}.get(r["status"], "pendiente_proveedor")
         require(a, *STAGE_PERMS[status])
         update(c, "requests", rid, status=status, closed_at=None, closed_by=None, supplier_order_id=None, approval=None)
     return {"ok": True}
@@ -526,15 +683,12 @@ def deposit(rid: int, found: bool, a: dict = Depends(need("deposito"))):
     return {"ok": True}
 
 @api.post("/approvals")
-def ask(b: Ask, a: dict = Depends(need("faltantes", "proveedor"))):
+def ask(b: Ask, a: dict = Depends(need("faltantes", "proveedor", "local"))):
     with tx() as c:
         for rid in b.request_ids:
             r = open_request(c, rid)
-            if r["status"] == "pendiente_deposito":
-                raise HTTPException(400, "Primero hay que revisar el depósito")
             if r["approval"] not in ("pendiente", "aprobado"):
-                update(c, "requests", rid, approval="pendiente", answer=None, answered_by=None,
-                       question=clean(b.question) or "¿Hacemos el pedido de este producto?")
+                to_approval(c, r, clean(b.question) or "¿Hacemos el pedido de este producto?", a)
     return {"ok": True}
 
 @api.post("/requests/{rid}/decide")
@@ -546,10 +700,13 @@ def decide(rid: int, b: Decision, a: dict = Depends(need("aprobar"))):
         if r["approval"] != "pendiente":
             raise HTTPException(400, "Esa consulta ya fue respondida")
         update(c, "requests", rid, approval=b.decision, answer=clean(b.comment), answered_by=a["name"])
-        if b.decision == "aprobado":
-            update(c, "requests", rid, quantity=b.quantity)
-        else:
+        if b.decision == "rechazado":
             close_request(c, r, "rechazado", a)
+        else:
+            update(c, "requests", rid, quantity=b.quantity)
+            if r["status"] != "en_pedido":   # aprobado: pasa solo a los pedidos a proveedor
+                update(c, "requests", rid, status="en_pedido", supplier_order_id=order_for(c, None, a))
+                notify(c, "notif_compras", "Pedido a proveedor", label(r) + " (aprobado)", a)
     return {"ok": True}
 
 
@@ -593,6 +750,8 @@ def new_sup_order(b: SupOrderIn, a: dict = Depends(need("proveedor"))):
             if open_request(c, rid)["status"] != "pendiente_proveedor":
                 raise HTTPException(400, "Uno de los productos ya no está pendiente")
             update(c, "requests", rid, status="en_pedido", supplier_order_id=sid)
+        if b.request_ids:
+            notify(c, "notif_compras", "Pedido a proveedor", f"{a['name']} agregó {len(b.request_ids)} producto(s) al pedido #{sid}", a)
         if clean(b.notes):
             update(c, "supplier_orders", sid, notes=clean(b.notes))
     return {"id": sid}
@@ -678,6 +837,8 @@ def sup_status(sid: int, status: str, a: dict = Depends(actor)):
             finish_if_empty(c, sid)
         else:
             update(c, "supplier_orders", sid, status=status)
+            if status == "enviado":
+                notify(c, "notif_compras", "Pedido enviado", f"Pedido #{sid} enviado al proveedor", a)
     return {"ok": True}
 
 @api.post("/requests/{rid}/receive")
@@ -860,13 +1021,13 @@ def delete_item(iid: int, a: dict = Depends(need("pedidos"))):
 @api.get("/history", dependencies=[Depends(need("historial"))])
 def history():
     with tx() as c:
-        co = rows(c, ORD_SQL + " WHERE o.closed_at IS NOT NULL ORDER BY o.closed_at DESC")
+        co = rows(c, ORD_SQL + " WHERE o.status='entregado' AND o.closed_at IS NOT NULL ORDER BY o.closed_at DESC")
         items = rows(c, "SELECT i.* FROM items i JOIN orders o ON o.id=i.order_id WHERE o.closed_at IS NOT NULL")
         so = rows(c, """SELECT o.*, s.name supplier FROM supplier_orders o LEFT JOIN suppliers s ON s.id=o.supplier_id
-                        WHERE o.closed_at IS NOT NULL ORDER BY o.closed_at DESC""")
+                        WHERE o.status='recibido' ORDER BY o.closed_at DESC""")
         lines = rows(c, "SELECT * FROM requests WHERE supplier_order_id IS NOT NULL AND status='recibido'")
         inv = rows(c, "SELECT * FROM invoices")
-        rq = rows(c, "SELECT * FROM requests WHERE closed_at IS NOT NULL ORDER BY closed_at DESC, id DESC")
+        rq = rows(c, "SELECT * FROM requests WHERE status IN ('recibido','resuelto_local','resuelto_deposito') ORDER BY closed_at DESC, id DESC")
     for o in co:
         o["items"] = [i for i in items if i["order_id"] == o["id"]]
     for o in so:
@@ -916,7 +1077,7 @@ def sup_invoice(sid: int, number: Optional[str] = None, file: UploadFile = File(
         one(c, "supplier_orders", sid)
         return {"id": insert(c, "invoices", supplier_order_id=sid, number=clean(number), file=save_file(file))}
 
-@api.post("/requests/{rid}/photos", dependencies=[Depends(need("faltantes", "proveedor", "deposito"))])
+@api.post("/requests/{rid}/photos", dependencies=[Depends(need("faltantes", "local", "proveedor", "deposito"))])
 def add_photo(rid: int, file: UploadFile = File(...)):
     with tx() as c:
         open_request(c, rid)
@@ -952,7 +1113,7 @@ def download(token: str):
 
 # ---------- Respaldo y cambio de computadora ----------
 UPLOAD_NAME = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9._-]+")
-TABLES = ("users", "sessions", "customers", "subclients", "suppliers", "orders", "items",
+TABLES = ("roles", "users", "sessions", "customers", "subclients", "suppliers", "orders", "items",
           "supplier_orders", "requests", "photos", "invoices", "settings")
 
 def make_backup(prefix="respaldo") -> Path:
@@ -988,7 +1149,7 @@ def check_database(path: Path):
     ref = sqlite3.connect(":memory:")
     new = sqlite3.connect(path)
     try:
-        ref.executescript((BASE / "schema.sql").read_text(encoding="utf-8"))
+        ref.executescript((RES / "schema.sql").read_text(encoding="utf-8"))
         if new.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or new.execute("PRAGMA foreign_key_check").fetchone():
             raise HTTPException(400, "El respaldo está dañado")
         if new.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view')").fetchone():
@@ -1024,6 +1185,7 @@ def restore(file: UploadFile = File(...)):
                     # Solo nombres generados por la app: nada de rutas ni de tipos no permitidos.
                     if folder == "uploads" and UPLOAD_NAME.fullmatch(name) and Path(name).suffix.lower() in ALLOWED_EXT:
                         (tmp / "uploads" / name).write_bytes(z.read(i))
+            migrate(tmp / "app.db")   # un respaldo de una versión anterior se actualiza
             check_database(tmp / "app.db")
         except (zipfile.BadZipFile, KeyError, ValueError, sqlite3.DatabaseError):
             raise HTTPException(400, "El archivo no es un respaldo válido o está dañado")
@@ -1045,5 +1207,13 @@ def restore(file: UploadFile = File(...)):
     return {"ok": True, "previous": previous.name}
 
 
+@app.get("/ca.crt")
+def certificate():
+    """Certificado del local: se instala una vez en iPhone o PC para usar la web sin conexión y con avisos."""
+    path = DATA / "tls" / "ca.crt"
+    if not path.is_file():
+        raise HTTPException(404, "Este servidor no tiene HTTPS")
+    return FileResponse(path, media_type="application/x-x509-ca-cert", filename="pedidos-local.crt")
+
 app.include_router(api)
-app.mount("/", StaticFiles(directory=str(BASE / "web"), html=True), name="web")
+app.mount("/", StaticFiles(directory=str(RES / "web"), html=True), name="web")

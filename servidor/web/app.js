@@ -4,7 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }};
 let TOKEN = store.get('token'), ME = null, tab = 'faltantes', VER = 0, DIRTY = false, SEARCH = '';
-let DATA = {}, QUICK = [];
+let DATA = {};
 
 const TOAST = $('#toast');
 function toast(msg, err) {
@@ -13,21 +13,48 @@ function toast(msg, err) {
   ($('#dlg').open ? $('#dlg') : document.body).appendChild(t);
   t.className = 'on' + (err ? ' err' : ''); clearTimeout(t._t); t._t = setTimeout(() => t.className = '', err ? 5000 : 2200);
 }
-async function api(path, {method, body, form} = {}) {
-  const headers = {'X-App': '1'};
-  if (TOKEN) headers['X-Token'] = TOKEN;
-  if (body) headers['Content-Type'] = 'application/json';
-  let r;
-  try { r = await fetch('/api' + path, {method: method || (body || form ? 'POST' : 'GET'), headers, body: body ? JSON.stringify(body) : form}); }
-  catch (e) { throw new Error('No hay conexión con la computadora central'); }
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    if (r.status === 401 && path !== '/me') { logoutLocal(); }
-    let m = data.detail || 'Error ' + r.status;
-    if (Array.isArray(m)) m = 'Revisá los datos: ' + m.map(x => x.msg.replace('Value error, ', '')).join(', ');
-    const err = new Error(m); err.status = r.status; throw err;
+// Cosas que solo tienen sentido con conexión: no se guardan para después.
+const ONLINE_ONLY = /^\/(login|logout|files|backup|restore)/;
+async function api(path, {method, body, file, photos, label = 'Cambio'} = {}) {
+  method = method || (body || file ? 'POST' : 'GET');
+  try {
+    if (method === 'GET') {
+      const key = (TOKEN || '') + path;
+      try {
+        const data = await send(path, {method, token: TOKEN});
+        if (!/^\/(version|notices)/.test(path)) DB.set('cache', key, data).catch(() => {});
+        return data;
+      } catch (e) {
+        const saved = e.network && !/^\/(version|notices)/.test(path) && await DB.get('cache', key);
+        if (saved) return saved;
+        throw e;
+      }
+    }
+    const op = {opId: newId(), order: Date.now() + Math.random(), path, method, body, file, photos, label, token: TOKEN, user: ME?.id};
+    if (ONLINE_ONLY.test(path)) return await perform({...op, opId: null}, TOKEN);
+    // Si ya hay cambios en espera, este va detrás para respetar el orden.
+    if ((await pending()).length) await flushNow();
+    if (!(await pending()).length) {
+      try { return await perform(op, TOKEN); } catch (e) { if (!e.network) throw e; }
+    }
+    await DB.set('outbox', op.opId, op);
+    toast('Sin conexión: se envía solo cuando vuelva el Wi-Fi');
+    netStatus();
+    return {queued: true};
+  } catch (e) {
+    if (e.status === 401 && path !== '/me') logoutLocal();
+    throw e;
   }
-  return data;
+}
+async function flushNow() {
+  const failed = await flush({token: TOKEN, user: ME?.id});
+  if (failed.length) alert('Estos cambios hechos sin conexión no se pudieron aplicar:\n\n' + failed.join('\n'));
+  return netStatus();
+}
+async function netStatus() {
+  const n = (await pending()).length, el = $('#net');
+  el.hidden = !n && !OFFLINE;
+  el.textContent = (OFFLINE ? 'Sin conexión' : 'Enviando') + (n ? ` · ${n} cambio(s) por enviar (tocá para verlos)` : ' · se muestra lo último guardado');
 }
 const can = (...p) => p.some(x => ME.perms.includes(x));
 const fmt = d => d ? new Date(d.replace(' ', 'T') + 'Z').toLocaleString('es-AR', {dateStyle: 'short', timeStyle: 'short'}) : '';
@@ -55,6 +82,12 @@ function product(el) {
 function item(el) {
   return {...product(el), missing_quantity: parseQty(fieldsOf(el).missing, 0)};
 }
+// Todos los productos cargados en un formulario (los bloques vacíos se ignoran).
+function items(form) {
+  return [...form.querySelectorAll('[data-prod]')].filter(b => b.querySelector('[name=description]').value.trim()).map(item);
+}
+const prodBlock = (more = false) => `<div class="prod" data-prod>${DATA.itemInputs()}${more ? btn('prod-less', '✕ Quitar este producto') : ''}</div>`;
+const prodList = () => `<div>${prodBlock()}</div>${btn('prod-more', '＋ Agregar otro producto')}`;
 
 /* ---------- Diálogos ---------- */
 function dialog(title, html, onOk, okText = 'Guardar') {
@@ -103,13 +136,13 @@ async function shrink(file) {
 const photoButtons = id => `<label class="btn">📷 Sacar foto<input type="file" accept="image/*" capture="environment" hidden data-photo="${id}"></label>
   <label class="btn">🖼️ Galería<input type="file" accept="image/*" multiple hidden data-photo="${id}"></label>`;
 const thumbs = list => list.length ? `<div class="actions">${list.map(f => `<img class="ph" data-file="${esc(f)}" data-act="file" data-name="${esc(f)}" alt="foto">`).join('')}</div>` : '';
-const fileForm = (file, field = 'file') => { const fd = new FormData(); fd.append(field, file, file.name || 'foto.jpg'); return fd; };
+const upload = (file, name = file.name || 'foto.jpg') => ({blob: file, name});
 
 /* ---------- Vistas ---------- */
 const APPR = {pendiente: ['w', 'Esperando aprobación'], aprobado: ['ok', 'Aprobado'], rechazado: ['no', 'Rechazado']};
 const apprTag = r => r.approval ? `<span class="tag ${APPR[r.approval][0]}">${APPR[r.approval][1]}</span>` : '';
 const answer = r => r.answer ? `<div><small>Respuesta de ${esc(r.answered_by)}: ${esc(r.answer)}</small></div>` : '';
-const STAGE = {pendiente_deposito: ['faltantes', 'deposito'], pendiente_proveedor: ['faltantes', 'proveedor'], en_pedido: ['proveedor']};
+const STAGE = {pendiente_local: ['faltantes', 'local'], pendiente_deposito: ['faltantes', 'deposito'], pendiente_proveedor: ['faltantes', 'proveedor'], en_pedido: ['proveedor']};
 const reqById = id => DATA.reqs.find(r => r.id == id) || DATA.lines.find(r => r.id == id);
 
 function requestCard(r, selectable) {
@@ -118,38 +151,52 @@ function requestCard(r, selectable) {
     ${selectable ? `<input type="checkbox" class="chk" value="${r.id}">` : ''}${prodText(r)}<br>
     <small>${esc(r.created_by)} · ${fmt(r.created_at)}</small> ${apprTag(r)}${answer(r)}${thumbs(r.photos)}
     <div class="actions">
+    ${r.status === 'pendiente_local' && can('local') ? btn('local-yes', 'Hay en el local', `data-id="${r.id}"`, 'g') + btn('local-no', 'No hay → buscar en depósito', `data-id="${r.id}"`, 'r') : ''}
+    ${!r.approval && can('faltantes', 'proveedor', 'local') ? btn('ask-one', 'Mandar a aprobación', `data-id="${r.id}"`) : ''}
     ${r.status === 'pendiente_deposito' && can('deposito') ? btn('dep-yes', 'Hay en depósito', `data-id="${r.id}"`, 'g') + btn('dep-no', 'No hay → pedir al proveedor', `data-id="${r.id}"`, 'r') : ''}
     ${mine ? btn('req-edit', 'Editar', `data-id="${r.id}"`) + btn('req-del', 'Eliminar', `data-id="${r.id}"`) : ''}
-    ${can('faltantes', 'proveedor', 'deposito') ? photoButtons(r.id) : ''}</div></div>`;
+    ${can('faltantes', 'local', 'proveedor', 'deposito') ? photoButtons(r.id) : ''}</div></div>`;
 }
 
+const newPhotos = `<label><small>Fotos (opcional)</small><input type="file" accept="image/*" multiple data-new-photos></label>`;
 const VIEWS = {
   faltantes: {title: 'Faltantes', show: () => true, async html() {
     DATA.reqs = await api('/requests');
     if (can('proveedor')) DATA.sups = await api('/suppliers');
     const dep = DATA.reqs.filter(r => r.status === 'pendiente_deposito');
     const sup = DATA.reqs.filter(r => r.status === 'pendiente_proveedor');
-    const select = can('proveedor') || (ME.approval_required && can('faltantes'));
-    return `${can('faltantes') ? `<form class="card" id="f-req"><h3>Avisar faltante</h3>${prodFields()}
-      <div class="actions">${btn('req-add', 'Revisar en depósito', 'data-route="deposito"', 'p')}
-      ${btn('req-add', 'Poco stock: pedir sin revisar depósito', 'data-route="proveedor"', '')}</div></form>` : ''}
+    const select = can('faltantes', 'proveedor', 'local');
+    return `${can('faltantes') ? `<form class="card" id="f-req"><h3>Avisar faltante</h3>${prodFields()}${newPhotos}
+      <div class="actions">${btn('req-add', 'Revisar en el local', 'data-route="local"', 'p')}
+      ${btn('req-add', 'Revisar en depósito', 'data-route="deposito"', '')}
+      ${btn('req-add', 'Poco stock: pedir sin revisar depósito', 'data-route="proveedor"', '')}
+      ${btn('req-add', 'Mandar a aprobación', 'data-route="aprobacion"', 'g')}</div></form>` : ''}
       <h2>Para revisar en depósito (${dep.length})</h2>${dep.map(r => requestCard(r)).join('') || '<p>Nada pendiente.</p>'}
       <h2>Para pedir al proveedor (${sup.length})</h2>
       ${sup.length && select ? `<div class="card"><small>Tildá productos de la lista.</small>
         ${can('proveedor') ? `${supplierPicker(null)}${btn('make-order', 'Armar pedido', '', 'g')}` : ''}
-        ${ME.approval_required && can('faltantes', 'proveedor') ? `<input name="question" placeholder="Comentario para el encargado (opcional)">${btn('ask', 'Consultar aprobación', '', 'p')}` : ''}</div>` : ''}
+        <input name="question" placeholder="Comentario para el jefe (opcional)">${btn('ask', 'Mandar a aprobación', '', 'p')}</div>` : ''}
       ${sup.map(r => requestCard(r, select)).join('') || '<p>Nada pendiente.</p>'}`;
+  }},
+
+  stock: {title: 'Stock local', show: () => can('faltantes', 'local'), async html() {
+    DATA.reqs = await api('/requests');
+    const list = DATA.reqs.filter(r => r.status === 'pendiente_local');
+    return `${can('faltantes') ? `<form class="card"><h3>Revisar stock en el local</h3>${prodFields()}${newPhotos}
+      ${btn('req-add', 'Pedir que lo revisen', 'data-route="local"', 'p')}
+      <div><small>Si no hay en el local se busca en el depósito, y si tampoco hay se pide al proveedor.</small></div></form>` : ''}
+      <h2>Para revisar en el local (${list.length})</h2>${list.map(r => requestCard(r)).join('') || '<p>Nada pendiente.</p>'}`;
   }},
 
   aprobaciones: {title: 'Aprobaciones', show: () => can('aprobar'), async html() {
     DATA.reqs = await api('/requests'); DATA.lines = [];
     const list = DATA.reqs.filter(r => r.approval === 'pendiente');
-    return list.map(r => `<div class="card find" data-form>${prodText(r)}<p>${esc(r.question)}</p>
+    return '<p><small>Al aprobar, el producto pasa solo a Pedidos a proveedor.</small></p>' + (list.map(r => `<div class="card find" data-form>${prodText(r)}<p>${esc(r.question)}</p>
       ${r.brand ? `<span class="tag">${esc(r.brand)}: ${r.brand_times} movimientos y ${r.brand_units} unidades en 90 días</span>` : ''}
       ${thumbs(r.photos)}
       <div class="row"><input name="quantity" value="${r.quantity ?? '-'}" aria-label="Cantidad a pedir"><input name="comment" placeholder="Comentario"></div>
       <div class="actions">${btn('decide', 'Aprobar', `data-id="${r.id}" data-d="aprobado"`, 'g')}${btn('decide', 'Rechazar', `data-id="${r.id}" data-d="rechazado"`, 'r')}</div></div>`).join('')
-      || '<p>No hay consultas pendientes.</p>';
+      || '<p>No hay consultas pendientes.</p>');
   }},
 
   proveedores: {title: 'Pedidos a proveedor', show: () => can('proveedor', 'recibir', 'facturas'), async html() {
@@ -167,7 +214,7 @@ const VIEWS = {
           ${can('recibir') && sent ? btn('receive', '✓ Llegó', `data-id="${l.id}"`, 's g') : ''}
           ${can('proveedor') ? btn('req-edit', 'Editar', `data-id="${l.id}"`) + btn('other', 'Otro proveedor', `data-id="${l.id}"`) +
             btn('unorder', 'Quitar del pedido', `data-id="${l.id}"`) + btn('req-del', 'Eliminar', `data-id="${l.id}"`) +
-            (ME.approval_required && !l.approval ? btn('ask-one', 'Consultar', `data-id="${l.id}"`) : '') + photoButtons(l.id) : ''}</div></div>`).join('') || '<p>Sin productos.</p>'}
+            (!l.approval ? btn('ask-one', 'Mandar a aprobación', `data-id="${l.id}"`) : '') + photoButtons(l.id) : ''}</div></div>`).join('') || '<p>Sin productos.</p>'}
         ${can('proveedor') ? `<details><summary>＋ Agregar producto</summary><div data-form>${prodFields()}${btn('line-add', 'Agregar', `data-id="${o.id}"`, 'p')}</div></details>` : ''}
         ${o.invoices.map(f => `<div class="item">Factura ${esc(f.number)} ${btn('file', 'Ver', `data-name="${esc(f.file)}"`)} <small>${fmt(f.uploaded_at)}</small></div>`).join('')}
         ${can('facturas') ? `<div class="item" data-form><div class="row"><input name="number" placeholder="N° de factura"><input type="file" name="invoice"></div>${btn('invoice', 'Subir factura', `data-id="${o.id}"`)}</div>` : ''}
@@ -187,9 +234,10 @@ const VIEWS = {
     const itemInputs = it => `${prodFields(it)}<label><small>Cuánto falta en el local (0 = nada, - = no sé)</small><input name="missing" value="${it ? (it.missing_quantity ?? '-') : '0'}"></label>`;
     DATA.itemInputs = itemInputs;
     return `${can('pedidos') ? `
-      <form class="card" id="f-quick" style="border-left:5px solid #f59e0b"><h3>⚡ Pedido en el momento</h3>${custSelect('Consumidor final (mostrador)')}
-        <div id="q-item">${itemInputs()}</div>${btn('quick-add', 'Agregar a la lista')}<div id="qlist"></div>${btn('quick-create', 'Crear pedido en el momento', '', 'g')}</form>
-      <form class="card"><h3>Nuevo pedido</h3>${custSelect('— Elegir cliente —')}<input name="notes" placeholder="Notas">${btn('order-add', 'Crear pedido', '', 'p')}</form>` : ''}
+      <form class="card" style="border-left:5px solid #f59e0b"><h3>⚡ Pedido en el momento</h3>${custSelect('Consumidor final (mostrador)')}
+        ${prodList()}<div>${btn('quick-create', 'Crear pedido en el momento', '', 'g')}</div></form>
+      <form class="card"><h3>Nuevo pedido</h3>${custSelect('— Elegir cliente —')}<input name="notes" placeholder="Notas">
+        ${prodList()}<div>${btn('order-add', 'Crear pedido', '', 'p')}</div></form>` : ''}
       ${orders.map(o => `<div class="card find"><h3>#${o.id} · ${o.customer_number && o.customer_number !== 'MOSTRADOR' ? 'N° ' + esc(o.customer_number) + ' · ' : ''}${esc(o.customer)}
         <span class="tag">${o.kind === 'sociedad' ? 'Sociedad' : 'Persona'}</span> ${o.order_type === 'al_momento' ? '<span class="tag w">⚡ En el momento</span>' : ''}</h3>
         ${o.subclient ? `<small>Subcliente: <b>${esc(o.subclient)}</b></small><br>` : ''}
@@ -202,7 +250,7 @@ const VIEWS = {
           ${can('pedidos') ? btn('item-edit', 'Editar', `data-id="${i.id}"`) + btn('item-del', 'Eliminar', `data-id="${i.id}"`) : ''}</div></div>`).join('')}
         ${can('pedidos') ? `<details><summary>＋ Agregar producto</summary><div data-form>${itemInputs()}${btn('item-add', 'Agregar', `data-id="${o.id}"`, 'p')}</div></details>
           ${btn('order-del', 'Eliminar pedido', `data-id="${o.id}"`, 's r')}` : ''}</div>`).join('') || '<p>No hay pedidos abiertos.</p>'}`;
-  }, after: quickRender},
+  }},
 
   clientes: {title: 'Clientes', show: () => can('clientes'), async html() {
     DATA.custs = await api('/customers');
@@ -216,26 +264,30 @@ const VIEWS = {
   historial: {title: 'Historial', show: () => can('historial'), async html() {
     const h = await api('/history');
     const files = list => list.map(f => btn('file', 'Factura ' + esc(f.number), `data-name="${esc(f.file)}"`)).join('');
-    const NAMES = {resuelto_deposito: 'Había en depósito', recibido: 'Recibido', anulado: 'Eliminado', rechazado: 'Rechazado'};
+    const NAMES = {resuelto_local: 'Había en el local', resuelto_deposito: 'Había en depósito', recibido: 'Recibido'};
     return `<h2>Pedidos de clientes</h2>${h.orders.map(o => `<div class="card find">#${o.id} · ${esc(o.customer)}${o.subclient ? ' → ' + esc(o.subclient) : ''}
-        <span class="tag">${o.status === 'anulado' ? 'Eliminado' : 'Entregado'}</span> <small>${fmt(o.closed_at)}</small>
+        <span class="tag">Entregado</span> <small>${fmt(o.closed_at)}</small>
         ${o.items.map(i => `<div class="item">${prodText(i)}</div>`).join('')}
         ${o.invoice_file ? btn('file', 'Factura', `data-name="${esc(o.invoice_file)}"`) : ''}
-        ${can(o.status === 'anulado' ? 'pedidos' : 'estados') ? btn('order-restore', 'Reabrir', `data-id="${o.id}"`) : ''}</div>`).join('') || '<p>Vacío</p>'}
+        ${can('estados') ? btn('order-restore', 'Reabrir', `data-id="${o.id}"`) : ''}</div>`).join('') || '<p>Vacío</p>'}
       <h2>Pedidos a proveedores</h2>${h.supplier_orders.map(o => `<div class="card find">#${o.id} · ${esc(o.supplier || 'Sin proveedor')}
-        <span class="tag">${o.status === 'anulado' ? 'Eliminado' : 'Recibido'}</span> <small>${fmt(o.closed_at)}</small>
+        <span class="tag">Recibido</span> <small>${fmt(o.closed_at)}</small>
         ${o.lines.map(l => `<div class="item">${prodText(l)}</div>`).join('')}${can('facturas') ? files(o.invoices) : ''}</div>`).join('') || '<p>Vacío</p>'}
-      <h2>Faltantes cerrados</h2>${h.requests.map(r => `<div class="card find">${prodText(r)} <span class="tag">${NAMES[r.status]}</span>
+      <h2>Faltantes resueltos</h2>${h.requests.map(r => `<div class="card find">${prodText(r)} <span class="tag">${NAMES[r.status]}</span>
         <small>${esc(r.closed_by)} · ${fmt(r.closed_at)}</small>${answer(r)}
-        ${(r.status === 'resuelto_deposito' && can('faltantes', 'deposito')) || (['anulado', 'rechazado'].includes(r.status) && can('faltantes', 'proveedor')) ? btn('req-restore', 'Reabrir', `data-id="${r.id}"`) : ''}</div>`).join('') || '<p>Vacío</p>'}`;
+        ${r.status !== 'recibido' && can('faltantes') ? btn('req-restore', 'Reabrir', `data-id="${r.id}"`) : ''}</div>`).join('') || '<p>Vacío</p>'}`;
   }},
 
   usuarios: {title: 'Usuarios', show: () => ME.admin, async html() {
     const u = await api('/users'); DATA.users = u;
+    const role = id => u.roles.find(r => r.id === id)?.name || 'Sin rol';
     return `<div class="card">${btn('user-new', '＋ Nuevo usuario', '', 'p')}</div>` + (u.users.map(x => `<div class="card find"><h3>${esc(x.name)} <small>${esc(x.username)}</small>
-      ${x.admin_red ? '<span class="tag w">Acceso total en red local</span>' : ''} ${x.active ? '' : '<span class="tag no">Desactivado</span>'}</h3>
-      <small>${x.admin_red ? 'Fuera de la red local: ' : ''}${x.perms.map(p => esc(u.perms[p])).join(' · ') || 'Solo ver faltantes'}</small>
-      <div class="actions">${btn('user-edit', 'Editar', `data-id="${x.id}"`)}${btn('user-del', 'Quitar', `data-id="${x.id}"`)}</div></div>`).join('') || '<p>Todavía no hay usuarios.</p>');
+      <span class="tag w">${esc(role(x.role_id))}</span> ${x.active ? '' : '<span class="tag no">Desactivado</span>'}</h3>
+      <div class="actions">${btn('user-edit', 'Editar', `data-id="${x.id}"`)}${btn('user-del', 'Quitar', `data-id="${x.id}"`)}</div></div>`).join('') || '<p>Todavía no hay usuarios.</p>') +
+      `<h2>Roles</h2>${u.roles.map(r => `<div class="card find"><h3>${esc(r.name)} ${r.admin ? '<span class="tag w">Acceso total en red local</span>' : ''}</h3>
+      <small>${r.perms.map(p => esc(u.perms[p])).join(' · ') || 'Solo ver faltantes'}</small>
+      ${r.fixed ? '' : `<div class="actions">${btn('role-edit', 'Editar permisos', `data-id="${r.id}"`)}${btn('role-del', 'Quitar', `data-id="${r.id}"`)}</div>`}</div>`).join('')}
+      <div class="card">${btn('role-new', '＋ Nuevo rol')}</div>`;
   }},
 
   respaldo: {title: 'Respaldo', show: () => ME.admin, async html() {
@@ -258,12 +310,22 @@ function userDialog(u) {
   dialog(u ? 'Editar usuario' : 'Nuevo usuario', `<input name="name" placeholder="Nombre" value="${esc(u?.name)}">
     <input name="username" placeholder="Usuario para ingresar" autocapitalize="off" value="${esc(u?.username)}">
     <input name="password" type="password" autocomplete="new-password" placeholder="${u ? 'Clave nueva (vacío = no cambiar)' : 'Clave (mínimo 6)'}">
-    <label><input type="checkbox" name="active" ${!u || u.active ? 'checked' : ''}>Activo</label>
-    <label><input type="checkbox" name="admin_red" ${u?.admin_red ? 'checked' : ''}><b>Mismos permisos que la computadora central</b> (dentro de la red local)</label>
-    <p><small>Permisos</small></p>${Object.entries(DATA.users.perms).map(([k, v]) => `<label><input type="checkbox" data-perm="${k}" ${u?.perms.includes(k) ? 'checked' : ''}>${esc(v)}</label>`).join('')}`,
+    <label><small>Rol</small><select name="role_id">${options(DATA.users.roles, u?.role_id, '— Elegir rol —')}</select></label>
+    <label><input type="checkbox" name="active" ${!u || u.active ? 'checked' : ''}>Activo</label>`,
     async d => {
-      const body = {...fieldsOf(d), perms: [...d.querySelectorAll('[data-perm]:checked')].map(c => c.dataset.perm)};
-      await api(u ? '/users/' + u.id : '/users', {method: u ? 'PUT' : 'POST', body});
+      const f = fieldsOf(d);
+      if (!f.role_id) throw new Error('Elegí un rol');
+      await api(u ? '/users/' + u.id : '/users', {method: u ? 'PUT' : 'POST', body: {...f, role_id: +f.role_id}});
+    });
+}
+function roleDialog(r) {
+  dialog(r ? 'Editar rol' : 'Nuevo rol', `<input name="name" placeholder="Nombre del rol" value="${esc(r?.name)}">
+    <label><input type="checkbox" name="admin" ${r?.admin ? 'checked' : ''}><b>Acceso total</b> (usuarios, roles y respaldo, dentro de la red local)</label>
+    ${Object.entries(DATA.users.perms).map(([k, v]) => `<label><input type="checkbox" data-perm="${k}" ${r?.perms.includes(k) ? 'checked' : ''}>${esc(v)}</label>`).join('')}`,
+    async d => {
+      const f = fieldsOf(d);
+      const body = {name: f.name, admin: f.admin, perms: [...d.querySelectorAll('[data-perm]:checked')].map(c => c.dataset.perm)};
+      await api(r ? '/roles/' + r.id : '/roles', {method: r ? 'PUT' : 'POST', body});
     });
 }
 function custDialog(c) {
@@ -277,10 +339,6 @@ function fillSubclients(form, selected) {
   form.querySelector('[name=subclient]').innerHTML = '<option value="">Sin subcliente</option>' +
     (c ? c.subclients.map(s => `<option ${s.name === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('') : '');
 }
-function quickRender() {
-  const q = $('#qlist');
-  if (q) q.innerHTML = QUICK.map((i, n) => `<div class="item">${prodText(i)} ${i.missing_quantity !== 0 ? `<span class="tag no">faltan ${qtyText(i.missing_quantity)}</span>` : ''} ${btn('quick-del', '✕', `data-n="${n}"`)}</div>`).join('');
-}
 const checked = () => {
   const ids = [...document.querySelectorAll('.chk:checked')].map(c => +c.value);
   if (!ids.length) throw new Error('Tildá al menos un producto');
@@ -290,7 +348,19 @@ const checked = () => {
 /* ---------- Acciones ---------- */
 // Devolver false evita redibujar la pantalla.
 const ACT = {
-  'req-add': async (el, form) => { await api('/requests', {body: {...product(form), route: el.dataset.route}}); toast('Faltante enviado'); },
+  'req-add': async (el, form) => {
+    const body = {...product(form), route: el.dataset.route}, photos = [];
+    for (const f of form.querySelector('[data-new-photos]')?.files || []) photos.push(upload(await shrink(f), 'foto.jpg'));
+    const r = await api('/requests', {body, photos, label: 'Faltante ' + body.description});
+    if (!r.queued) toast('Faltante enviado');
+  },
+  'local-yes': el => api(`/requests/${el.dataset.id}/local?found=true`, {method: 'POST'}),
+  'local-no': el => api(`/requests/${el.dataset.id}/local?found=false`, {method: 'POST'}),
+  'role-new': () => { roleDialog(); return false; },
+  'role-edit': el => { roleDialog(DATA.users.roles.find(r => r.id == el.dataset.id)); return false; },
+  'role-del': el => confirm('¿Quitar este rol?') ? api('/roles/' + el.dataset.id, {method: 'DELETE'}) : false,
+  'prod-more': el => { el.previousElementSibling.insertAdjacentHTML('beforeend', prodBlock(true)); DIRTY = true; return false; },
+  'prod-less': el => { el.closest('[data-prod]').remove(); return false; },
   'dep-yes': el => api(`/requests/${el.dataset.id}/deposit?found=true`, {method: 'POST'}),
   'dep-no': el => api(`/requests/${el.dataset.id}/deposit?found=false`, {method: 'POST'}),
   'req-edit': el => { const r = reqById(el.dataset.id); dialog('Editar producto', prodFields(r), d => api('/requests/' + r.id, {method: 'PUT', body: product(d)})); return false; },
@@ -333,20 +403,20 @@ const ACT = {
   invoice: async (el, form) => {
     const file = form.querySelector('[type=file]').files[0];
     if (!file) throw new Error('Elegí un archivo');
-    await api(`/supplier-orders/${el.dataset.id}/invoices?number=${encodeURIComponent(fieldsOf(form).number)}`, {form: fileForm(file)});
-    toast('Factura guardada');
+    const r = await api(`/supplier-orders/${el.dataset.id}/invoices?number=${encodeURIComponent(fieldsOf(form).number)}`, {file: upload(file), label: 'Factura de proveedor'});
+    if (!r.queued) toast('Factura guardada');
   },
   file: async el => { await showFile(el.dataset.name); return false; },
-  'quick-add': () => { QUICK.push(item($('#q-item'))); $('#q-item').innerHTML = DATA.itemInputs(); quickRender(); return false; },
-  'quick-del': el => { QUICK.splice(+el.dataset.n, 1); quickRender(); return false; },
   'quick-create': async (el, form) => {
-    const items = [...QUICK];
-    if ($('#q-item [name=description]').value.trim()) items.push(item($('#q-item')));  // lo escrito sin "agregar" no se pierde
-    const f = fieldsOf(form);
-    await api('/orders', {body: {quick: true, customer_id: +f.customer_id || null, subclient: f.subclient, items}});
-    QUICK = [];
+    const list = items(form), f = fieldsOf(form);
+    if (!list.length) throw new Error('Agregá al menos un producto');
+    await api('/orders', {body: {quick: true, customer_id: +f.customer_id || null, subclient: f.subclient, items: list}, label: 'Pedido en el momento'});
   },
-  'order-add': (el, form) => { const f = fieldsOf(form); if (!f.customer_id) throw new Error('Elegí un cliente'); return api('/orders', {body: {customer_id: +f.customer_id, subclient: f.subclient, notes: f.notes}}); },
+  'order-add': (el, form) => {
+    const f = fieldsOf(form.querySelector('[data-cust]').parentNode), sub = form.querySelector('[name=subclient]').value;
+    if (!f.customer_id) throw new Error('Elegí un cliente');
+    return api('/orders', {body: {customer_id: +f.customer_id, subclient: sub, notes: form.querySelector('[name=notes]').value.trim(), items: items(form)}, label: 'Pedido de cliente'});
+  },
   'item-add': (el, form) => api(`/orders/${el.dataset.id}/items`, {body: item(form)}),
   'item-edit': el => {
     const it = DATA.corders.flatMap(o => o.items).find(i => i.id == el.dataset.id);
@@ -365,6 +435,7 @@ const ACT = {
     const kind = confirm('¿Es una sociedad?\nAceptar = sociedad · Cancelar = persona') ? 'sociedad' : 'persona';
     return (async () => {
       const {id} = await api('/customers', {body: {name, customer_number, kind}});
+      if (!id) return false;
       DATA.custs = await api('/customers');
       const s = form.querySelector('[data-cust]');
       s.add(new Option((customer_number ? customer_number + ' · ' : '') + name, id)); s.value = id; fillSubclients(form);
@@ -397,12 +468,25 @@ const ACT = {
     if (!file) throw new Error('Elegí el archivo .zip');
     if (!confirm('Se van a reemplazar TODOS los datos actuales por los de ' + file.name + '. ¿Seguir?')) return false;
     toast('Restaurando, no cierres la app…');
-    await api('/restore', {form: fileForm(file)});
-    QUICK = []; tab = 'faltantes';
+    await api('/restore', {file: upload(file)});
+    await DB.clear('cache'); tab = 'faltantes';
     toast('Datos restaurados');
   },
   login: () => { loginScreen(); return false; },
-  logout: async () => { await api('/logout', {method: 'POST'}).catch(() => {}); logoutLocal(); return false; },
+  logout: async () => {
+    if ((await pending()).length && !confirm('Hay cambios sin enviar. Se enviarán con tu usuario cuando vuelva la conexión. ¿Salir igual?')) return false;
+    await api('/logout', {method: 'POST'}).catch(() => {}); await DB.clear('cache'); logoutLocal(); return false;
+  },
+  notifications: async () => { await Notification.requestPermission(); },
+  https: () => {
+    dialog('Usar sin conexión y con avisos', `<p>El navegador solo permite esto con conexión segura. Se configura una sola vez por equipo:</p>
+      <p>1. <a class="btn" href="/ca.crt">Descargar el certificado del local</a></p>
+      <p>2. <b>iPhone:</b> Ajustes → Perfil descargado → Instalar. Después Ajustes → General → Información → Ajustes de confianza de certificados → activarlo.<br>
+      <b>PC:</b> importarlo como autoridad de certificación de confianza.</p>
+      <p>3. <a class="btn" href="https://${location.hostname}:8443">Abrir la versión segura</a></p>
+      <p><small>En iPhone: Compartir → Agregar a inicio, y abrí la app desde ese ícono.</small></p>`);
+    return false;
+  },
 };
 
 /* ---------- Pantalla ---------- */
@@ -420,20 +504,24 @@ async function render() {
     $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`; return;
   }
   if (!VIEWS[tab].show()) tab = 'faltantes';
-  $('#who').innerHTML = `<span>${esc(ME.name)}${ME.admin ? ' · acceso total' : ''}</span>` +
+  window.PedidosAndroid?.session(TOKEN || '');
+  const native = window.PedidosAndroid || window.pedidosNotify || window.webkit?.messageHandlers?.pedidos;
+  const extra = native ? '' : !window.isSecureContext ? btn('https', '🔔 Avisos y modo sin conexión', '', '')
+    : ('Notification' in window && Notification.permission === 'default' ? btn('notifications', '🔔 Activar notificaciones', '', '') : '');
+  $('#who').innerHTML = extra + `<span>${esc(ME.name)}${ME.role ? ' · ' + esc(ME.role) : ''}</span>` +
     (ME.id ? btn('logout', 'Salir', '', '') : btn('login', 'Ingresar con usuario', '', ''));
   $('#nav').innerHTML = Object.entries(VIEWS).filter(([, v]) => v.show()).map(([k, v]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${v.title}</button>`).join('');
   try {
-    const v = (await api('/version')).v;
+    const v = await api('/version').then(r => r.v, () => VER);
     const html = await VIEWS[tab].html();
     if (turn !== drawing) return;
     VER = v; DIRTY = false; $('#banner').hidden = true;
     $('#main').innerHTML = (!['usuarios', 'config', 'respaldo'].includes(tab) ? `<input type="search" id="search" placeholder="Buscar…" value="${esc(SEARCH)}">` : '') + `<div id="view">${html}</div>`;
-    VIEWS[tab].after?.(); filter(); loadThumbs(); scrollTo(0, y);
+    filter(); loadThumbs(); scrollTo(0, y); netStatus();
   } catch (e) { toast(e.message, true); }
 }
 function logoutLocal(redraw = true) {
-  TOKEN = null; store.set('token', null); QUICK = [];
+  TOKEN = null; store.set('token', null); window.PedidosAndroid?.session('');
   if (redraw) render();
 }
 function loginScreen(msg) {
@@ -451,6 +539,10 @@ function loginScreen(msg) {
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-tab],[data-act]');
   if (e.target.id === 'banner') return render();
+  if (e.target.id === 'net') {
+    const list = await pending();
+    return dialog('Cambios por enviar', list.map(o => `<div class="item">${esc(o.label)} <small>${new Date(o.order).toLocaleTimeString('es-AR')}</small></div>`).join('') || '<p>No hay cambios pendientes.</p>');
+  }
   if (!t) return;
   if (t.dataset.tab) { tab = t.dataset.tab; SEARCH = ''; scrollTo(0, 0); return render(); }
   e.preventDefault();
@@ -475,9 +567,10 @@ document.addEventListener('change', async e => {
   try {
     if (d.cust !== undefined) return fillSubclients(t.closest('form'));
     if (d.photo) {
-      for (const f of t.files) await api(`/requests/${d.photo}/photos`, {form: fileForm(await shrink(f), 'file')});
-      toast('Foto guardada');
-    } else if (d.orderInvoice) await api(`/orders/${d.orderInvoice}/invoice`, {form: fileForm(t.files[0])});
+      let queued = false;
+      for (const f of t.files) queued = (await api(`/requests/${d.photo}/photos`, {file: upload(await shrink(f), 'foto.jpg'), label: 'Foto'})).queued || queued;
+      if (!queued) toast('Foto guardada');
+    } else if (d.orderInvoice) await api(`/orders/${d.orderInvoice}/invoice`, {file: upload(t.files[0]), label: 'Factura de cliente'});
     else if (d.orderStatus) {
       if (t.value === 'entregado' && !confirm('¿Marcar como entregado? Pasa al historial.')) return render();
       await api(`/orders/${d.orderStatus}/status?status=${t.value}`, {method: 'POST'});
@@ -488,14 +581,39 @@ document.addEventListener('change', async e => {
   } catch (err) { toast(err.message, true); render(); }
 });
 
-// Actualiza solo cuando otra persona cambió algo y no estás escribiendo.
-setInterval(async () => {
-  if (!ME || document.hidden || $('#f-login')) return;
+/* ---------- Avisos y sincronización ---------- */
+function showNotice(title, body) {
+  if (window.PedidosAndroid) return;   // en Android avisa la propia app, aun cerrada
+  if (ME.central && !ME.id) return;    // en la central avisa el propio servidor
+  if (window.pedidosNotify) return window.pedidosNotify(title, body);
+  if (window.webkit?.messageHandlers?.pedidos) return window.webkit.messageHandlers.pedidos.postMessage(JSON.stringify({title, body}));
+  if (window.Notification?.permission !== 'granted') return;
+  navigator.serviceWorker?.getRegistration().then(r => r ? r.showNotification(title, {body, icon: '/icon.png'}) : new Notification(title, {body})).catch(() => {});
+}
+async function checkNotices() {
+  const key = 'notice-' + (ME.id || 'central'), last = store.get(key);
+  const r = await api('/notices?after=' + (last ?? -1));
+  r.notices.forEach(n => showNotice(n.title, n.body));
+  store.set(key, String(r.last));
+}
+let syncing = false;
+async function sync() {
+  if (!ME || $('#f-login') || syncing) return;
+  syncing = true;
   try {
+    const waiting = (await pending()).length;
+    if (waiting) await flushNow();
     const {v} = await api('/version');
-    if (v === VER) return;
-    const typing = DIRTY || QUICK.length || $('#dlg').open || document.querySelector('.chk:checked') || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName);
-    if (typing) $('#banner').hidden = false; else render();
-  } catch (e) {}
-}, 6000);
+    await checkNotices();
+    netStatus();
+    if (v !== VER && !document.hidden) {
+      const typing = DIRTY || $('#dlg').open || document.querySelector('.chk:checked') || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName);
+      if (typing) $('#banner').hidden = false; else await render();
+    }
+  } catch (e) { netStatus(); }
+  finally { syncing = false; }
+}
+if (window.isSecureContext) navigator.serviceWorker?.register('/sw.js').catch(() => {});
+window.addEventListener('online', sync);
+setInterval(sync, 6000);
 render();

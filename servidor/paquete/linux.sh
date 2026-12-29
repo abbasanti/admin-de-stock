@@ -40,7 +40,7 @@ Package: pedidos-servidor
 Version: $V
 Architecture: amd64
 Maintainer: Pedidos y faltantes <local@localhost>
-Depends: libc6, zlib1g
+Depends: libc6, zlib1g, libnotify-bin
 Section: misc
 Priority: optional
 Description: Servidor de Pedidos y faltantes
@@ -56,7 +56,7 @@ Release: 1
 Summary: Servidor de Pedidos y faltantes
 License: Proprietary
 AutoReqProv: no
-Requires: glibc zlib
+Requires: glibc zlib libnotify
 %description
 Se instala en la computadora central.
 %install

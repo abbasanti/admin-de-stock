@@ -92,6 +92,9 @@ class Window(Gtk.ApplicationWindow):
         self.web = WebKit2.WebView()
         self.web.connect("decide-policy", self.on_policy)
         self.web.connect("load-failed", self.on_fail)
+        content = self.web.get_user_content_manager()
+        content.connect("script-message-received::pedidos", self.on_notice)
+        content.register_script_message_handler("pedidos")
         self.add(self.web)
         self.connect("key-press-event", self.on_key)
         self.show_all()
@@ -128,6 +131,13 @@ class Window(Gtk.ApplicationWindow):
         d.run()
         d.destroy()
         return False
+
+    def on_notice(self, _manager, message):
+        try:
+            data = json.loads(message.get_js_value().to_string())
+            subprocess.Popen(["notify-send", "-i", "pedidos-cliente", "--", str(data["title"]), str(data["body"])])
+        except (OSError, ValueError, KeyError):
+            pass
 
     def reload(self):
         if load_server():

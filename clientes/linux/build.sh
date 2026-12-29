@@ -15,7 +15,7 @@ Package: pedidos-cliente
 Version: $V
 Architecture: all
 Maintainer: Pedidos y faltantes <local@localhost>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1
+Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, libnotify-bin
 Section: misc
 Priority: optional
 Description: Cliente de escritorio de Pedidos y faltantes
@@ -30,7 +30,7 @@ Release: 1
 Summary: Cliente de escritorio de Pedidos y faltantes
 License: Proprietary
 BuildArch: noarch
-Requires: python3 python3-gobject gtk3 webkit2gtk4.1
+Requires: python3 python3-gobject gtk3 webkit2gtk4.1 libnotify
 AutoReqProv: no
 %global __brp_mangle_shebangs %{nil}
 %description

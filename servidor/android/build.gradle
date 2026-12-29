@@ -1,0 +1,70 @@
+plugins {
+    id "com.android.application" version "8.7.3"
+    id "com.chaquo.python" version "17.0.0"
+}
+
+def version = System.getenv("VERSION") ?: "1.0.0"
+def keystore = file("../../clientes/android/firma.jks")
+
+// La pantalla (web/ y schema.sql) va como assets; el código Python, aparte.
+def assetsDir = layout.buildDirectory.dir("app-assets")
+def pythonDir = layout.buildDirectory.dir("app-python")
+def copyAssets = tasks.register("copyAssets", Sync) {
+    from("..") { include "web/**", "schema.sql" }
+    into assetsDir
+}
+def copyPython = tasks.register("copyPython", Sync) {
+    from("..") { include "main.py", "arranque.py", "tls.py", "android_main.py" }
+    into pythonDir
+}
+
+android {
+    namespace "ar.local.pedidos.servidor"
+    compileSdk 34
+    defaultConfig {
+        applicationId "ar.local.pedidos.servidor"
+        minSdk 24
+        targetSdk 34
+        versionName version
+        versionCode version.tokenize(".").last().toInteger() + 1
+        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86_64" }
+    }
+    signingConfigs {
+        if (keystore.exists()) {
+            local {
+                storeFile keystore
+                storePassword System.getenv("KS_PASS") ?: "pedidos123"
+                keyAlias "pedidos"
+                keyPassword System.getenv("KS_PASS") ?: "pedidos123"
+            }
+        }
+    }
+    buildTypes {
+        release { signingConfig keystore.exists() ? signingConfigs.local : signingConfigs.debug }
+    }
+    // Comparte la pantalla y los avisos con el cliente.
+    sourceSets.main {
+        java.srcDirs += "../../clientes/android/src"
+        res.srcDirs = ["../../clientes/android/res"]
+        assets.srcDirs = [assetsDir.get().asFile]
+    }
+    lint { checkReleaseBuilds false }
+}
+
+chaquopy {
+    defaultConfig {
+        version "3.11"
+        pip {
+            install "fastapi==0.115.14"
+            install "pydantic==1.10.21"
+            install "uvicorn==0.34.3"
+            install "python-multipart==0.0.20"
+            install "cryptography"
+        }
+    }
+    sourceSets { main { srcDirs = [pythonDir.get().asFile] } }
+}
+
+tasks.configureEach {
+    if (name == "preBuild") dependsOn(copyAssets, copyPython)
+}

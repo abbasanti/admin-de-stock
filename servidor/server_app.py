@@ -12,8 +12,8 @@ from pathlib import Path
 
 import actualizar
 import inicio
+from arranque import PORT, addresses, servers, watch_notices
 
-PORT = 8000
 URL = f"http://localhost:{PORT}"
 
 
@@ -39,25 +39,6 @@ def load_config(folder: Path):
 def busy() -> bool:
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", PORT)) == 0
-
-
-def local_ip() -> str:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            s.connect(("10.255.255.255", 1))   # no envía nada; solo elige la interfaz
-            return s.getsockname()[0]
-        except OSError:
-            return "?"
-
-
-def addresses() -> list:
-    """Todas las IP de la computadora (red del local y, si la hay, la Wi-Fi que ella misma crea)."""
-    found = {local_ip()}
-    try:
-        found.update(socket.gethostbyname_ex(socket.gethostname())[2])
-    except OSError:
-        pass
-    return sorted(ip for ip in found if ip != "?" and not ip.startswith("127."))
 
 
 def notify(text: str):
@@ -101,7 +82,7 @@ def update_linux(folder: Path):
     notify(f"Actualizado a la versión {found[0]}.")
 
 
-def tray(server):
+def tray(server, https):
     """Ícono junto al reloj de Windows."""
     import pystray
     from PIL import Image
@@ -118,6 +99,7 @@ def tray(server):
 
     def look(icon):
         icon.visible = True
+        watch_notices(lambda title, body: icon.notify(body, title))
         told = None
         while True:
             found = actualizar.check()
@@ -131,6 +113,8 @@ def tray(server):
 
     def quit_app(icon, _item):
         server.should_exit = True
+        if https:
+            https.should_exit = True
         icon.stop()
 
     icon_path = Path(getattr(sys, "_MEIPASS", ".")) / "icon.ico"
@@ -167,23 +151,22 @@ def main():
         if show:
             webbrowser.open(URL)
         return
-    import uvicorn
-    from main import app
+    server, https = servers()
     print(f"Pedidos y faltantes {actualizar.current()}\n  En esta computadora: {URL}\n"
           f"  En los clientes:     {', '.join(f'{ip}:{PORT}' for ip in addresses())}\n"
           f"  Datos: {os.environ['DATA_DIR']}", flush=True)
     if show:
         threading.Timer(2, webbrowser.open, [URL]).start()
-    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=PORT))
     if os.name == "nt":
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
-        tray(server)
+        tray(server, https)
         thread.join(10)
     else:
         (folder / "servidor.pid").write_text(str(os.getpid()))
         if found := actualizar.check():
             notify(f"Hay una versión nueva ({found[0]}). Usá «Buscar actualizaciones» en el ícono de la app.")
+        watch_notices(lambda title, body: shutil.which("notify-send") and subprocess.run(["notify-send", title, body]))
         server.run()
 
 

@@ -6,6 +6,9 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.webkit.WebResourceResponse;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -39,12 +42,20 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         web = new WebView(this);
         setContentView(web);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
+        web.addJavascriptInterface(new Bridge(this), "PedidosAndroid");
 
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                return r.getMethod().equals("GET") ? Offline.load(MainActivity.this, server(), r.getUrl()) : null;
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String url) {
                 Uri u = Uri.parse(url);
@@ -75,8 +86,8 @@ public class MainActivity extends Activity {
                     if (p.isCaptureEnabled()) {
                         new File(getCacheDir(), PhotoProvider.NAME).delete();
                         Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                        i.putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.URI);
-                        i.setClipData(ClipData.newRawUri("", PhotoProvider.URI));
+                        i.putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.uri(this));
+                        i.setClipData(ClipData.newRawUri("", PhotoProvider.uri(this)));
                         i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         startActivityForResult(i, CAMERA);
                     } else {
@@ -97,6 +108,7 @@ public class MainActivity extends Activity {
 
         if (server().length() == 0) askServer();
         else web.loadUrl(server());
+        NoticeService.start(this, server());
         checkUpdate();
     }
 
@@ -118,7 +130,7 @@ public class MainActivity extends Activity {
                     JSONArray assets = release.getJSONArray("assets");
                     for (int i = 0; i < assets.length(); i++) {
                         JSONObject a = assets.getJSONObject(i);
-                        if (a.getString("name").equals("Pedidos.apk"))
+                        if (a.getString("name").equals(apkName()))
                             offerUpdate(latest, Uri.parse(a.getString("browser_download_url")));
                     }
                 } catch (Exception e) {
@@ -165,7 +177,7 @@ public class MainActivity extends Activity {
         Uri[] uris = null;
         if (result == RESULT_OK) {
             if (request == CAMERA) {
-                if (new File(getCacheDir(), PhotoProvider.NAME).length() > 0) uris = new Uri[]{PhotoProvider.URI};
+                if (new File(getCacheDir(), PhotoProvider.NAME).length() > 0) uris = new Uri[]{PhotoProvider.uri(this)};
             } else if (data != null && data.getClipData() != null) {
                 ClipData c = data.getClipData();
                 uris = new Uri[c.getItemCount()];
@@ -178,11 +190,19 @@ public class MainActivity extends Activity {
         pending = null;
     }
 
-    private String server() {
-        return getPreferences(MODE_PRIVATE).getString("server", "");
+    protected String server() {
+        return getSharedPreferences("pedidos", MODE_PRIVATE).getString("server", getPreferences(MODE_PRIVATE).getString("server", ""));
     }
 
-    private void askServer() {
+    protected String apkName() {
+        return "Pedidos.apk";
+    }
+
+    protected WebView web() {
+        return web;
+    }
+
+    protected void askServer() {
         if (dialog != null && dialog.isShowing()) return;
         final EditText in = new EditText(this);
         in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -197,15 +217,16 @@ public class MainActivity extends Activity {
                         if (url.length() == 0) return;
                         if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://" + url;
                         while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
-                        getPreferences(MODE_PRIVATE).edit().putString("server", url).apply();
+                        getSharedPreferences("pedidos", MODE_PRIVATE).edit().putString("server", url).apply();
                         web.loadUrl(url);
+                        NoticeService.start(MainActivity.this, url);
                     }
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
     }
 
-    private void connectionError() {
+    protected void connectionError() {
         if (dialog != null && dialog.isShowing()) return;
         dialog = new AlertDialog.Builder(this)
                 .setTitle("No se puede conectar")
@@ -253,7 +274,7 @@ public class MainActivity extends Activity {
                 });
     }
 
-    private void toast(String text) {
+    protected void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 }

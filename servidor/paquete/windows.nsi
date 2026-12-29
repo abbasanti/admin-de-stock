@@ -46,7 +46,7 @@ SectionEnd
 
 Section "Permitir a los clientes en el firewall"
   IfSilent +2
-    ExecShellWait "runas" "netsh" 'advfirewall firewall add rule name="PedidosServidor" dir=in action=allow protocol=TCP localport=8000 profile=any remoteip=localsubnet' SW_HIDE
+    ExecShellWait "runas" "netsh" 'advfirewall firewall add rule name="PedidosServidor" dir=in action=allow protocol=TCP localport=8000,8443 profile=any remoteip=localsubnet' SW_HIDE
 SectionEnd
 
 ; Los datos (%LOCALAPPDATA%\PedidosServidor) NO se borran al desinstalar.

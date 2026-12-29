@@ -14,6 +14,14 @@ PEDIDOS Y FALTANTES
 2) Los demás equipos: instalar lo que está en "Clientes" y escribir esa IP, por ejemplo 192.168.1.10:8000.
      iPhone y Mac: abrir http://IP:8000 en el navegador.
 
+ANDROID COMO CENTRAL: instalar Pedidos-Servidor.apk (Android 7 o más) en el equipo, dejarlo enchufado
+  y en el Wi-Fi del local. Menú: dirección para los clientes, iniciar con el equipo, apagar.
+  Quitarle el ahorro de batería a la app para que el sistema no la cierre.
+ROLES: en la pestaña Usuarios. Desarrollador, Jefe, Caja y Repositor; los permisos de cada rol se pueden cambiar.
+AVISOS: Android pide permiso al instalar. En Windows y Linux llegan con la app abierta (puede estar minimizada).
+SIN CONEXIÓN: en Android los cambios y fotos quedan guardados y se envían al volver el Wi-Fi.
+  En iPhone, y en cualquier navegador, hace falta antes instalar el certificado del local:
+  botón "Avisos y modo sin conexión" dentro de la app.
 ACTUALIZACIONES: las apps avisan cuando hay una versión nueva en GitHub (necesitan Internet).
 RESPALDO: pestaña "Respaldo" en la central. Desinstalar el servidor no borra los datos.
 Los instaladores no están firmados digitalmente: Windows puede mostrar un aviso de SmartScreen.
