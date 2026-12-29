@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pedidos y faltantes
+Comment=Cliente del local
+Exec=pedidos-cliente
+Icon=pedidos-cliente
+Terminal=false
+Categories=Office;
+StartupWMClass=pedidos-cliente

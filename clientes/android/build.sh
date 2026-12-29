@@ -10,6 +10,6 @@ aapt package -f -M AndroidManifest.xml -S res -I "$JAR" -F build/unsigned.apk
 (cd build && aapt add unsigned.apk classes.dex >/dev/null)
 zipalign -f 4 build/unsigned.apk build/aligned.apk
 # La misma firma permite instalar versiones nuevas encima. Guardá firma.jks.
-[ -f firma.jks ] || keytool -genkeypair -keystore firma.jks -storepass pedidos123 -keypass pedidos123 -alias pedidos -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Pedidos"
-apksigner sign --ks firma.jks --ks-pass pass:pedidos123 --out build/Pedidos.apk build/aligned.apk
+[ -f firma.jks ] || keytool -genkeypair -keystore firma.jks -storepass "${KS_PASS:-pedidos123}" -keypass "${KS_PASS:-pedidos123}" -alias pedidos -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Pedidos"
+apksigner sign --ks firma.jks --ks-pass pass:"${KS_PASS:-pedidos123}" --out build/Pedidos.apk build/aligned.apk
 echo "Listo: build/Pedidos.apk"

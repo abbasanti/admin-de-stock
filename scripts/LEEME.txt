@@ -1,0 +1,15 @@
+PEDIDOS Y FALTANTES
+
+1) UNA sola computadora es la central: instalar lo que está en "Servidor-computadora-central".
+     Windows: Instalar-Servidor.exe
+     Fedora:  sudo dnf install ./pedidos-servidor-*.rpm
+              sudo firewall-cmd --add-port=8000/tcp --permanent && sudo firewall-cmd --reload
+     Debian/Ubuntu: sudo apt install ./pedidos-servidor_*.deb
+   Abrir "Pedidos (servidor)". La ventana muestra la IP para los clientes. Dejarla abierta.
+   En Windows, permitir el acceso en redes privadas cuando lo pregunte el firewall.
+
+2) Los demás equipos: instalar lo que está en "Clientes" y escribir esa IP, por ejemplo 192.168.1.10:8000.
+     iPhone y Mac: abrir http://IP:8000 en el navegador.
+
+RESPALDO: pestaña "Respaldo" en la central. Desinstalar el servidor no borra los datos.
+Los instaladores no están firmados digitalmente: Windows puede mostrar un aviso de SmartScreen.

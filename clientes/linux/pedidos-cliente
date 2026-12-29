@@ -1,0 +1,132 @@
+#!/usr/bin/python3
+"""Cliente de escritorio de Pedidos y faltantes (GTK + WebKitGTK)."""
+import os
+import sys
+from urllib.parse import urlsplit
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
+
+CONFIG = os.path.join(GLib.get_user_config_dir(), "pedidos-cliente", "servidor.txt")
+
+
+def load_server():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def normalize(text):
+    text = text.strip().rstrip("/")
+    if text and "://" not in text:
+        text = "http://" + text
+    u = urlsplit(text)
+    return text if u.scheme in ("http", "https") and u.netloc else ""
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Pedidos y faltantes")
+        self.set_default_size(1000, 720)
+        self.set_icon_name("pedidos-cliente")
+        bar = Gtk.HeaderBar(title="Pedidos y faltantes", show_close_button=True)
+        for icon, tip, fn in (("view-refresh-symbolic", "Recargar (F5)", self.reload),
+                              ("preferences-system-symbolic", "Cambiar dirección del servidor", self.ask_server)):
+            b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+            b.set_tooltip_text(tip)
+            b.connect("clicked", lambda _b, f=fn: f())
+            bar.pack_start(b)
+        self.set_titlebar(bar)
+        self.asking = False
+        self.web = WebKit2.WebView()
+        self.web.connect("decide-policy", self.on_policy)
+        self.web.connect("load-failed", self.on_fail)
+        self.add(self.web)
+        self.connect("key-press-event", self.on_key)
+        self.show_all()
+        if load_server():
+            self.web.load_uri(load_server())
+        else:
+            self.ask_server()
+
+    def reload(self):
+        if load_server():
+            self.web.load_uri(load_server())
+        else:
+            self.ask_server()
+
+    def on_key(self, _w, event):
+        if event.keyval == Gdk.KEY_F5:
+            self.reload()
+            return True
+        return False
+
+    def on_policy(self, _web, decision, kind):
+        if kind == WebKit2.PolicyDecisionType.RESPONSE:
+            return False
+        uri = decision.get_navigation_action().get_request().get_uri()
+        u = urlsplit(uri)
+        same = u.netloc == urlsplit(load_server()).netloc
+        if same and not u.path.startswith("/d/") and kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        # Facturas y enlaces externos se abren en el navegador del sistema.
+        if u.scheme in ("http", "https"):
+            Gtk.show_uri_on_window(self, uri, Gdk.CURRENT_TIME)
+        decision.ignore()
+        return True
+
+    def on_fail(self, _web, _event, _uri, error):
+        if error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.CANCELLED):
+            return False
+        GLib.idle_add(self.ask_server, "No se puede conectar. Revisá que la computadora central "
+                                       "esté prendida y que estés en la red del local.")
+        return False
+
+    def ask_server(self, message=""):
+        if self.asking:
+            return False
+        self.asking = True
+        d = Gtk.Dialog(title="Computadora central", transient_for=self, modal=True)
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Conectar", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        box = d.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(12)
+        label = Gtk.Label(label=message or "Dirección IP y puerto de la computadora central", xalign=0, wrap=True)
+        label.set_max_width_chars(48)
+        entry = Gtk.Entry(placeholder_text="192.168.1.10:8000", activates_default=True)
+        entry.set_text(load_server().replace("http://", ""))
+        box.add(label)
+        box.add(entry)
+        d.show_all()
+        while d.run() == Gtk.ResponseType.OK:
+            url = normalize(entry.get_text())
+            if url:
+                os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+                with open(CONFIG, "w", encoding="utf-8") as f:
+                    f.write(url)
+                self.web.load_uri(url)
+                break
+            label.set_text("Escribí una dirección como 192.168.1.10:8000")
+        d.destroy()
+        self.asking = False
+        return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="ar.local.pedidos", flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_activate(self):
+        window = self.get_active_window() or Window(self)
+        window.present()
+
+
+if __name__ == "__main__":
+    GLib.set_prgname("pedidos-cliente")
+    sys.exit(App().run(sys.argv))

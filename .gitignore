@@ -1,0 +1,9 @@
+data/
+build/
+dist/
+work/
+__pycache__/
+.venv/
+.env
+*.jks
+*.syso

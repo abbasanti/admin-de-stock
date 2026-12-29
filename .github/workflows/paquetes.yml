@@ -1,0 +1,132 @@
+name: Paquetes
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: '3.12'}
+      - run: pip install -r servidor/requirements.txt httpx
+      - run: python scripts/probar.py
+
+  servidor-linux:
+    needs: probar
+    runs-on: ubuntu-22.04   # glibc vieja: el binario sirve también en distros más nuevas
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: '3.12'}
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: pip install -r servidor/requirements.txt pyinstaller
+      - run: python servidor/paquete/compilar.py
+      - run: bash servidor/paquete/linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: servidor-linux
+          path: |
+            servidor/paquete/build/*.deb
+            servidor/paquete/build/*.rpm
+          if-no-files-found: error
+
+  servidor-windows-exe:
+    needs: probar
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: '3.12'}
+      - run: pip install -r servidor/requirements.txt pyinstaller
+      - run: python servidor/paquete/compilar.py
+      - name: Comprobar que el ejecutable arranca
+        shell: bash
+        run: |
+          servidor/paquete/dist/PedidosServidor.exe --sin-navegador &
+          curl --retry 30 --retry-delay 2 --retry-connrefused -fsS -H 'X-App: 1' http://localhost:8000/api/me
+          curl -fsS http://localhost:8000/ > /dev/null
+          taskkill //F //IM PedidosServidor.exe
+      - uses: actions/upload-artifact@v7
+        with: {name: servidor-exe, path: servidor/paquete/dist/PedidosServidor.exe, if-no-files-found: error}
+
+  windows-instaladores:
+    needs: servidor-windows-exe
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version: stable, cache: false}
+      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - uses: actions/download-artifact@v8
+        with: {name: servidor-exe, path: servidor/paquete/dist}
+      - run: cd servidor/paquete && mkdir -p build && makensis -V2 windows.nsi
+      - run: cd clientes/windows && go mod tidy && bash build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            servidor/paquete/build/Instalar-Servidor.exe
+            clientes/windows/build/Instalar-Pedidos.exe
+          if-no-files-found: error
+
+  cliente-linux:
+    needs: probar
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: bash clientes/linux/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cliente-linux
+          path: |
+            clientes/linux/build/*.deb
+            clientes/linux/build/*.rpm
+          if-no-files-found: error
+
+  cliente-android:
+    needs: probar
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23
+      - name: Restaurar la firma
+        env:
+          FIRMA: ${{ secrets.FIRMA_JKS_BASE64 }}
+        run: |
+          if [ -n "$FIRMA" ]; then echo "$FIRMA" | base64 -d > clientes/android/firma.jks
+          else echo "::warning::Sin FIRMA_JKS_BASE64: este APK usa una firma nueva y no actualiza al instalado."; fi
+      - run: bash clientes/android/build.sh
+        env:
+          KS_PASS: ${{ secrets.FIRMA_PASS }}
+      - uses: actions/upload-artifact@v7
+        with: {name: cliente-android, path: clientes/android/build/Pedidos.apk, if-no-files-found: error}
+
+  carpeta:
+    needs: [servidor-linux, windows-instaladores, cliente-linux, cliente-android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # solo para publicar la versión cuando se sube una etiqueta v*
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: {path: descargas}
+      - run: |
+          bash scripts/armar-carpeta.sh descargas Pedidos
+          test "$(find Pedidos -type f ! -name LEEME.txt | wc -l)" -eq 7
+          zip -qr Pedidos.zip Pedidos
+      - uses: actions/upload-artifact@v7
+        with: {name: Pedidos-completo, path: Pedidos}
+      - name: Publicar versión
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Pedidos.zip Pedidos/Servidor-computadora-central/*/* Pedidos/Clientes/*/* --title "$GITHUB_REF_NAME" --generate-notes
