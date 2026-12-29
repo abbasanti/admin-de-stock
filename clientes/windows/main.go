@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -130,6 +131,7 @@ func main() {
 			openURL(link)
 		}
 	})
+	w.Bind("pedidosNotify", notify)
 	w.Init(initJS)
 
 	server := loadServer()
@@ -141,7 +143,25 @@ func main() {
 	default:
 		w.Navigate(server)
 	}
+	go checkUpdate(func() { w.Dispatch(w.Terminate) })
 	w.Run()
+}
+
+// notify muestra un aviso de Windows. Los textos viajan como variables de entorno, no dentro del comando.
+func notify(title, body string) {
+	const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$n = New-Object System.Windows.Forms.NotifyIcon
+$n.Icon = [System.Drawing.SystemIcons]::Information
+$n.Visible = $true
+$n.ShowBalloonTip(8000, $env:AVISO_TITULO, $env:AVISO_TEXTO, 'Info')
+Start-Sleep -Seconds 9
+$n.Dispose()`
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Env = append(os.Environ(), "AVISO_TITULO="+title, "AVISO_TEXTO="+body)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if cmd.Start() == nil {
+		go cmd.Wait()
+	}
 }
 
 func openURL(link string) {

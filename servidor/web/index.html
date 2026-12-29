@@ -6,13 +6,17 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Pedidos y faltantes</title>
 <link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
 </head>
 <body>
 <header><div id="who"></div><nav id="nav"></nav></header>
 <button id="banner" hidden>Hay cambios nuevos · Actualizar</button>
+<button id="net" hidden></button>
 <main id="main"></main>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
+<script src="offline.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

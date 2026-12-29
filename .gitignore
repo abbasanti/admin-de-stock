@@ -1,5 +1,6 @@
 data/
 build/
+build-meta/
 dist/
 work/
 __pycache__/
@@ -7,3 +8,5 @@ __pycache__/
 .env
 *.jks
 *.syso
+.gradle/
+*.apk

@@ -1,8 +1,18 @@
 PRAGMA foreign_keys = ON;
+-- admin: acceso total (usuarios, roles, respaldo) dentro de la red local.
+CREATE TABLE IF NOT EXISTS roles (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, perms TEXT NOT NULL DEFAULT '[]',
+  admin INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, perm TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  author INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+-- Cambios ya aplicados: un reenvío desde un equipo que estuvo sin conexión no se repite.
+CREATE TABLE IF NOT EXISTS ops (id TEXT PRIMARY KEY, response TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   pass_hash TEXT NOT NULL, perms TEXT NOT NULL DEFAULT '[]',
-  admin_red INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+  admin_red INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+  role_id INTEGER REFERENCES roles(id));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS customers (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, customer_number TEXT UNIQUE,
@@ -28,7 +38,7 @@ CREATE TABLE IF NOT EXISTS supplier_orders (
   notes TEXT, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT);
 CREATE TABLE IF NOT EXISTS requests (
   id INTEGER PRIMARY KEY, description TEXT NOT NULL, brand TEXT, specs TEXT, quantity INTEGER,
-  status TEXT NOT NULL CHECK (status IN ('pendiente_deposito','resuelto_deposito','pendiente_proveedor','en_pedido','recibido','anulado','rechazado')),
+  status TEXT NOT NULL CHECK (status IN ('pendiente_local','resuelto_local','pendiente_deposito','resuelto_deposito','pendiente_proveedor','en_pedido','recibido','anulado','rechazado')),
   item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
   supplier_order_id INTEGER REFERENCES supplier_orders(id) ON DELETE SET NULL,
   approval TEXT CHECK (approval IN ('pendiente','aprobado','rechazado')),
@@ -40,5 +50,5 @@ CREATE TABLE IF NOT EXISTS invoices (
   number TEXT, file TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings VALUES ('history_retention_days','365');
-INSERT OR IGNORE INTO settings VALUES ('approval_required','1');
+INSERT OR IGNORE INTO settings VALUES ('approval_required','0');
 INSERT OR IGNORE INTO customers(name,customer_number) VALUES ('Consumidor final (mostrador)','MOSTRADOR');

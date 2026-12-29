@@ -1,7 +1,15 @@
 #!/usr/bin/python3
 """Cliente de escritorio de Pedidos y faltantes (GTK + WebKitGTK)."""
+import fnmatch
+import hashlib
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import threading
+import urllib.request
 from urllib.parse import urlsplit
 
 import gi
@@ -11,6 +19,44 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
 
 CONFIG = os.path.join(GLib.get_user_config_dir(), "pedidos-cliente", "servidor.txt")
+
+
+VERSION = "0.0.0"   # la completa build.sh
+RELEASES = "https://api.github.com/repos/abbasanti/admin-de-stock/releases/latest"
+
+
+def number(v):
+    return tuple(int(x) for x in v.lstrip("v").split("."))
+
+
+def check_update():
+    if VERSION == "0.0.0":
+        return None
+    pattern = "pedidos-cliente*.rpm" if shutil.which("dnf") else "pedidos-cliente*.deb"
+    try:
+        with urllib.request.urlopen(RELEASES, timeout=10) as r:
+            release = json.load(r)
+        if number(release["tag_name"]) > number(VERSION):
+            for asset in release["assets"]:
+                if fnmatch.fnmatch(asset["name"], pattern):
+                    return release["tag_name"].lstrip("v"), asset
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def install_update(asset):
+    folder = tempfile.mkdtemp()
+    os.chmod(folder, 0o755)
+    path = os.path.join(folder, os.path.basename(asset["name"]))
+    with urllib.request.urlopen(asset["browser_download_url"], timeout=60) as r:
+        data = r.read()
+    if asset.get("digest") and asset["digest"] != "sha256:" + hashlib.sha256(data).hexdigest():
+        return False
+    with open(path, "wb") as f:
+        f.write(data)
+    manager = "dnf" if path.endswith(".rpm") else "apt-get"
+    return subprocess.run(["pkexec", manager, "install", "-y", path]).returncode == 0
 
 
 def load_server():
@@ -46,6 +92,9 @@ class Window(Gtk.ApplicationWindow):
         self.web = WebKit2.WebView()
         self.web.connect("decide-policy", self.on_policy)
         self.web.connect("load-failed", self.on_fail)
+        content = self.web.get_user_content_manager()
+        content.connect("script-message-received::pedidos", self.on_notice)
+        content.register_script_message_handler("pedidos")
         self.add(self.web)
         self.connect("key-press-event", self.on_key)
         self.show_all()
@@ -53,6 +102,42 @@ class Window(Gtk.ApplicationWindow):
             self.web.load_uri(load_server())
         else:
             self.ask_server()
+        threading.Thread(target=self.look_for_update, daemon=True).start()
+
+    def look_for_update(self):
+        found = check_update()
+        if found:
+            GLib.idle_add(self.offer_update, *found)
+
+    def offer_update(self, version, asset):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.YES_NO,
+                              text=f"Hay una versión nueva ({version}). ¿Actualizar ahora?")
+        yes = d.run() == Gtk.ResponseType.YES
+        d.destroy()
+        if yes:
+            threading.Thread(target=self.run_update, args=(asset,), daemon=True).start()
+        return False
+
+    def run_update(self, asset):
+        try:
+            ok = install_update(asset)
+        except OSError:
+            ok = False
+        GLib.idle_add(self.tell, "Actualizado. Cerrá y volvé a abrir la app." if ok
+                      else "No se pudo actualizar.")
+
+    def tell(self, text):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.OK, text=text)
+        d.run()
+        d.destroy()
+        return False
+
+    def on_notice(self, _manager, message):
+        try:
+            data = json.loads(message.get_js_value().to_string())
+            subprocess.Popen(["notify-send", "-i", "pedidos-cliente", "--", str(data["title"]), str(data["body"])])
+        except (OSError, ValueError, KeyError):
+            pass
 
     def reload(self):
         if load_server():

@@ -14,8 +14,25 @@ Name=Pedidos (servidor)
 Comment=Computadora central del local
 Exec=pedidos-servidor
 Icon=pedidos-servidor
-Terminal=true
+Terminal=false
 Categories=Office;
+Actions=iniciar;noiniciar;actualizar;detener;
+
+[Desktop Action iniciar]
+Name=Iniciar con el equipo
+Exec=pedidos-servidor --iniciar-con-el-equipo
+
+[Desktop Action noiniciar]
+Name=No iniciar con el equipo
+Exec=pedidos-servidor --no-iniciar-con-el-equipo
+
+[Desktop Action actualizar]
+Name=Buscar actualizaciones
+Exec=pedidos-servidor --actualizar
+
+[Desktop Action detener]
+Name=Apagar el servidor
+Exec=pedidos-servidor --detener
 DESK
 cp -a build/root build/deb && mkdir build/deb/DEBIAN
 cat > build/deb/DEBIAN/control <<CTL
@@ -23,7 +40,7 @@ Package: pedidos-servidor
 Version: $V
 Architecture: amd64
 Maintainer: Pedidos y faltantes <local@localhost>
-Depends: libc6, zlib1g
+Depends: libc6, zlib1g, libnotify-bin
 Section: misc
 Priority: optional
 Description: Servidor de Pedidos y faltantes
@@ -39,7 +56,7 @@ Release: 1
 Summary: Servidor de Pedidos y faltantes
 License: Proprietary
 AutoReqProv: no
-Requires: glibc zlib
+Requires: glibc zlib libnotify
 %description
 Se instala en la computadora central.
 %install

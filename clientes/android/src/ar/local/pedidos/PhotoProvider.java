@@ -13,7 +13,10 @@ import java.io.FileNotFoundException;
 /** Entrega a la cámara un único archivo temporal donde guardar la foto. */
 public class PhotoProvider extends ContentProvider {
     static final String NAME = "foto.jpg";
-    static final Uri URI = Uri.parse("content://ar.local.pedidos.photos/" + NAME);
+
+    static Uri uri(android.content.Context c) {
+        return Uri.parse("content://" + c.getPackageName() + ".photos/" + NAME);
+    }
 
     private File file() {
         return new File(getContext().getCacheDir(), NAME);
