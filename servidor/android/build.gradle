@@ -66,5 +66,7 @@ chaquopy {
 }
 
 tasks.configureEach {
-    if (name == "preBuild") dependsOn(copyAssets, copyPython)
+    // Todo lo que lee esas carpetas tiene que esperar a que estén copiadas.
+    if (name == "preBuild" || name ==~ /(merge|extract).*(Python|Assets).*/ || name.startsWith("lint"))
+        dependsOn(copyAssets, copyPython)
 }
