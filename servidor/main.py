@@ -391,7 +391,11 @@ def logout(req: Request):
 def me(a: dict = Depends(actor)):
     with tx() as c:
         approval = setting(c, "approval_required") == "1"
-    return {**a, "perms": sorted(a["perms"]), "approval_required": approval}
+    data = {**a, "perms": sorted(a["perms"]), "approval_required": approval}
+    if a["central"]:   # solo la central muestra la dirección para los demás equipos
+        from arranque import PORT, addresses
+        data["addresses"] = [f"{ip}:{PORT}" for ip in addresses()]
+    return data
 
 @api.get("/version")
 def version(a: dict = Depends(actor)):

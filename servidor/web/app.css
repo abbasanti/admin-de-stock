@@ -3,6 +3,8 @@
 body{font-family:system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111}
 header{background:#1f2937;position:sticky;top:0;z-index:5;color:#cbd5e1}
 #who{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:4px 10px;font-size:13px}
+#who{flex-wrap:wrap}
+.ips{margin-right:auto;font-size:15px;color:#fff;user-select:all}.ips b{color:#fbbf24}
 #who button{padding:3px 10px;font-size:13px;margin:0}
 nav{display:flex;overflow-x:auto}
 nav button{flex:1 0 auto;padding:12px;border:0;border-radius:0;background:none;color:#cbd5e1;margin:0;border-bottom:3px solid transparent}

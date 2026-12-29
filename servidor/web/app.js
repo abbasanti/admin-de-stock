@@ -508,7 +508,8 @@ async function render() {
   const native = window.PedidosAndroid || window.pedidosNotify || window.webkit?.messageHandlers?.pedidos;
   const extra = native ? '' : !window.isSecureContext ? btn('https', '🔔 Avisos y modo sin conexión', '', '')
     : ('Notification' in window && Notification.permission === 'default' ? btn('notifications', '🔔 Activar notificaciones', '', '') : '');
-  $('#who').innerHTML = extra + `<span>${esc(ME.name)}${ME.role ? ' · ' + esc(ME.role) : ''}</span>` +
+  const ips = !ME.addresses ? '' : `<span class="ips">${ME.addresses.length ? 'Para conectarse: <b>' + ME.addresses.map(esc).join('</b> o <b>') + '</b>' : 'Sin red: conectá la computadora al Wi-Fi'}</span>`;
+  $('#who').innerHTML = ips + extra + `<span>${esc(ME.name)}${ME.role ? ' · ' + esc(ME.role) : ''}</span>` +
     (ME.id ? btn('logout', 'Salir', '', '') : btn('login', 'Ingresar con usuario', '', ''));
   $('#nav').innerHTML = Object.entries(VIEWS).filter(([, v]) => v.show()).map(([k, v]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${v.title}</button>`).join('');
   try {

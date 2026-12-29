@@ -13,6 +13,7 @@ with client("127.0.0.1") as C:
     lan=client("192.168.1.20","192.168.1.5:8000"); ts=client("100.80.1.2","100.90.0.1:8000")
     P=lambda u,**k: C.post("/api"+u,headers=H,**k); G=lambda u: C.get("/api"+u,headers=H).json()
     ok(C.get("/api/me",headers=H).json()["admin"],"central sin clave es admin")
+    ok("addresses" in C.get("/api/me",headers=H).json(),"la central ve su IP")
     ok(C.get("/api/me").status_code==403,"sin cabecera propia se rechaza")
     ok(client("127.0.0.1","evil.com").get("/api/me",headers=H).status_code==401,"host ajeno no es central")
     ok(C.get("/api/me",headers={**H,"X-Forwarded-For":"1.2.3.4"}).status_code==401,"detras de proxy no es central")
