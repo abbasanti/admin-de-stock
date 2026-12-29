@@ -86,8 +86,8 @@ public class MainActivity extends Activity {
                     if (p.isCaptureEnabled()) {
                         new File(getCacheDir(), PhotoProvider.NAME).delete();
                         Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                        i.putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.uri(this));
-                        i.setClipData(ClipData.newRawUri("", PhotoProvider.uri(this)));
+                        i.putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.uri(MainActivity.this));
+                        i.setClipData(ClipData.newRawUri("", PhotoProvider.uri(MainActivity.this)));
                         i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         startActivityForResult(i, CAMERA);
                     } else {
@@ -177,7 +177,7 @@ public class MainActivity extends Activity {
         Uri[] uris = null;
         if (result == RESULT_OK) {
             if (request == CAMERA) {
-                if (new File(getCacheDir(), PhotoProvider.NAME).length() > 0) uris = new Uri[]{PhotoProvider.uri(this)};
+                if (new File(getCacheDir(), PhotoProvider.NAME).length() > 0) uris = new Uri[]{PhotoProvider.uri(MainActivity.this)};
             } else if (data != null && data.getClipData() != null) {
                 ClipData c = data.getClipData();
                 uris = new Uri[c.getItemCount()];
