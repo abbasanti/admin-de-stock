@@ -141,6 +141,7 @@ func main() {
 	default:
 		w.Navigate(server)
 	}
+	go checkUpdate(func() { w.Dispatch(w.Terminate) })
 	w.Run()
 }
 

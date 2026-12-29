@@ -14,8 +14,25 @@ Name=Pedidos (servidor)
 Comment=Computadora central del local
 Exec=pedidos-servidor
 Icon=pedidos-servidor
-Terminal=true
+Terminal=false
 Categories=Office;
+Actions=iniciar;noiniciar;actualizar;detener;
+
+[Desktop Action iniciar]
+Name=Iniciar con el equipo
+Exec=pedidos-servidor --iniciar-con-el-equipo
+
+[Desktop Action noiniciar]
+Name=No iniciar con el equipo
+Exec=pedidos-servidor --no-iniciar-con-el-equipo
+
+[Desktop Action actualizar]
+Name=Buscar actualizaciones
+Exec=pedidos-servidor --actualizar
+
+[Desktop Action detener]
+Name=Apagar el servidor
+Exec=pedidos-servidor --detener
 DESK
 cp -a build/root build/deb && mkdir build/deb/DEBIAN
 cat > build/deb/DEBIAN/control <<CTL

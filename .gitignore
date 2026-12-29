@@ -1,5 +1,6 @@
 data/
 build/
+build-meta/
 dist/
 work/
 __pycache__/

@@ -22,6 +22,11 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.Toast;
 import java.io.File;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Scanner;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1, CAMERA = 2;
@@ -92,6 +97,66 @@ public class MainActivity extends Activity {
 
         if (server().length() == 0) askServer();
         else web.loadUrl(server());
+        checkUpdate();
+    }
+
+    /** Si GitHub tiene una versión más nueva, ofrece descargar el APK. Sin Internet no hace nada. */
+    private void checkUpdate() {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(
+                            "https://api.github.com/repos/abbasanti/admin-de-stock/releases/latest").openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(8000);
+                    Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A");
+                    JSONObject release = new JSONObject(in.next());
+                    in.close();
+                    final String latest = release.getString("tag_name").replace("v", "");
+                    String mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                    if (!newer(latest, mine)) return;
+                    JSONArray assets = release.getJSONArray("assets");
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        if (a.getString("name").equals("Pedidos.apk"))
+                            offerUpdate(latest, Uri.parse(a.getString("browser_download_url")));
+                    }
+                } catch (Exception e) {
+                    // Sin Internet o respuesta inesperada: se vuelve a probar al abrir la app.
+                }
+            }
+        }).start();
+    }
+
+    private static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < x.length && i < y.length; i++) {
+            int m = Integer.parseInt(x[i]), n = Integer.parseInt(y[i]);
+            if (m != n) return m > n;
+        }
+        return x.length > y.length;
+    }
+
+    private void offerUpdate(final String version, final Uri apk) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (isFinishing()) return;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Hay una versión nueva (" + version + ")")
+                        .setMessage("Se descarga con el navegador. Después abrí el archivo para instalarla.")
+                        .setPositiveButton("Descargar", new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface d, int w) {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, apk));
+                                } catch (ActivityNotFoundException e) {
+                                    toast("No hay navegador para descargarla");
+                                }
+                            }
+                        })
+                        .setNegativeButton("Más tarde", null)
+                        .show();
+            }
+        });
     }
 
     @Override

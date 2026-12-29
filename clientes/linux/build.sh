@@ -2,9 +2,10 @@
 # Genera el .deb y el .rpm. Necesita dpkg-deb y rpmbuild.
 set -e
 cd "$(dirname "$0")"
-V=1.0.0
+V=${VERSION:-1.0.0}
 rm -rf build && mkdir -p build/root/usr/{bin,share/applications,share/icons/hicolor/256x256/apps}
 install -m755 pedidos-cliente build/root/usr/bin/
+sed -i "s/^VERSION = .*/VERSION = \"${VERSION:-0.0.0}\"/" build/root/usr/bin/pedidos-cliente
 install -m644 pedidos-cliente.desktop build/root/usr/share/applications/
 install -m644 pedidos-cliente.png build/root/usr/share/icons/hicolor/256x256/apps/
 

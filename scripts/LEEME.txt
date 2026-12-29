@@ -5,11 +5,15 @@ PEDIDOS Y FALTANTES
      Fedora:  sudo dnf install ./pedidos-servidor-*.rpm
               sudo firewall-cmd --add-port=8000/tcp --permanent && sudo firewall-cmd --reload
      Debian/Ubuntu: sudo apt install ./pedidos-servidor_*.deb
-   Abrir "Pedidos (servidor)". La ventana muestra la IP para los clientes. Dejarla abierta.
-   En Windows, permitir el acceso en redes privadas cuando lo pregunte el firewall.
+   Windows: queda en segundo plano, con un ícono junto al reloj (clic derecho: abrir, ver la IP,
+   iniciar con Windows, actualizar, salir). El inicio automático también se habilita o deshabilita
+   en Administrador de tareas > Aplicaciones de arranque.
+   Linux: abrir "Pedidos (servidor)". Con clic derecho en el ícono: iniciar con el equipo,
+   buscar actualizaciones y apagar.
 
 2) Los demás equipos: instalar lo que está en "Clientes" y escribir esa IP, por ejemplo 192.168.1.10:8000.
      iPhone y Mac: abrir http://IP:8000 en el navegador.
 
+ACTUALIZACIONES: las apps avisan cuando hay una versión nueva en GitHub (necesitan Internet).
 RESPALDO: pestaña "Respaldo" en la central. Desinstalar el servidor no borra los datos.
 Los instaladores no están firmados digitalmente: Windows puede mostrar un aviso de SmartScreen.
