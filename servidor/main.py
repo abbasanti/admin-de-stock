@@ -1,6 +1,7 @@
 """Pedidos y faltantes - servidor local (SQLite + archivos en disco)."""
 import asyncio, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, sqlite3, tempfile, time, uuid, zipfile
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -291,6 +292,9 @@ def migrate(path):
                 c.execute(f"INSERT INTO requests_new({cols}) SELECT {cols} FROM requests")
                 c.execute("DROP TABLE requests")
                 c.execute("ALTER TABLE requests_new RENAME TO requests")
+            if columns("supplier_orders") and "asked" not in columns("supplier_orders"):
+                c.execute("ALTER TABLE supplier_orders ADD COLUMN printed INTEGER NOT NULL DEFAULT 0")
+                c.execute("ALTER TABLE supplier_orders ADD COLUMN asked INTEGER NOT NULL DEFAULT 0")
             if old:
                 c.execute("ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES roles(id)")
         c.executescript(schema)
@@ -825,6 +829,37 @@ def check_sendable(c, o, a):
 def finish_if_empty(c, sid):
     if not c.execute("SELECT 1 FROM requests WHERE supplier_order_id=? AND status='en_pedido'", (sid,)).fetchone():
         update(c, "supplier_orders", sid, status="recibido", closed_at=now(c))
+
+def excel_orders(c):
+    os_ = rows(c, """SELECT o.id, o.status, o.printed, o.asked, s.name supplier FROM supplier_orders o
+                     LEFT JOIN suppliers s ON s.id=o.supplier_id WHERE o.closed_at IS NULL ORDER BY o.id""")
+    lines = rows(c, "SELECT * FROM requests WHERE status='en_pedido' ORDER BY id")
+    for o in os_:
+        o["lines"] = [x for x in lines if x["supplier_order_id"] == o["id"]]
+    return [o for o in os_ if o["lines"]]
+
+@api.get("/supplier-excel", dependencies=[Depends(need("proveedor"))])
+def excel_info():
+    with tx() as c:
+        return [{k: v for k, v in o.items() if k != "lines"} for o in excel_orders(c)]
+
+class ExcelIn(BaseModel):
+    asked: Optional[list[int]] = None   # None: no se preguntó, queda como estaba
+
+@api.post("/supplier-excel", dependencies=[Depends(need("proveedor"))])
+def excel_emit(b: ExcelIn):
+    import excel
+    with tx() as c:
+        orders = excel_orders(c)
+        if not orders:
+            raise HTTPException(400, "No hay productos en pedidos a proveedores")
+        for o in orders:
+            if b.asked is not None and o["printed"]:
+                o["asked"] = int(o["id"] in b.asked)
+            update(c, "supplier_orders", o["id"], printed=1, asked=o["asked"])
+        path = DATA / "excel" / "pedidos-proveedores.xlsx"
+        excel.write(path, orders)
+    return {"url": temp_link(path, f"pedidos-proveedores-{datetime.now():%Y-%m-%d}.xlsx")}
 
 @api.post("/supplier-orders/{sid}/status")
 def sup_status(sid: int, status: str, a: dict = Depends(actor)):

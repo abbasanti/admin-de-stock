@@ -14,7 +14,7 @@ def copyAssets = tasks.register("copyAssets", Sync) {
     into assetsDir
 }
 def copyPython = tasks.register("copyPython", Sync) {
-    from("..") { include "main.py", "arranque.py", "tls.py", "android_main.py" }
+    from("..") { include "main.py", "arranque.py", "tls.py", "excel.py", "android_main.py" }
     into pythonDir
 }
 
@@ -60,6 +60,7 @@ chaquopy {
             install "uvicorn==0.34.3"
             install "python-multipart==0.0.20"
             install "cryptography"
+            install "openpyxl==3.1.5"
         }
     }
     sourceSets { main { srcDirs = [pythonDir.get().asFile] } }
