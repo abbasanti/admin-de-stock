@@ -14,7 +14,7 @@ function toast(msg, err) {
   t.className = 'on' + (err ? ' err' : ''); clearTimeout(t._t); t._t = setTimeout(() => t.className = '', err ? 5000 : 2200);
 }
 // Cosas que solo tienen sentido con conexión: no se guardan para después.
-const ONLINE_ONLY = /^\/(login|logout|files|backup|restore)/;
+const ONLINE_ONLY = /^\/(login|logout|files|backup|restore|supplier-excel)/;
 async function api(path, {method, body, file, photos, label = 'Cambio'} = {}) {
   method = method || (body || file ? 'POST' : 'GET');
   try {
@@ -111,6 +111,25 @@ async function newSupplier(select) {
 }
 const supplierPicker = (sel, attrs = '') => `<div class="actions" style="flex-wrap:nowrap"><select name="supplier_id" ${attrs}>${options(DATA.sups, sel, 'Sin proveedor todavía')}</select>${btn('new-supplier', '＋ Proveedor')}</div>`;
 
+/* ---------- Excel de pedidos a proveedores ---------- */
+async function makeExcel(asked) {
+  const {url} = await api('/supplier-excel', {method: 'POST', body: {asked}});
+  dialog('Excel listo', `<p><a class="btn" href="${url}" target="_blank">📄 Descargar Excel</a></p><p><small>El enlace dura 5 minutos.</small></p>`);
+}
+// Si algún pedido ya salió en un Excel anterior, antes se pregunta a quién ya se le pidió.
+async function emitExcel() {
+  const orders = await api('/supplier-excel');
+  if (!orders.length) return toast('No hay productos en pedidos a proveedores', true);
+  const printed = orders.filter(o => o.printed);
+  if (!printed.length) return makeExcel(null);
+  dialog('¿A qué proveedores ya se les pidió?', printed.map(o => `<label><input type="checkbox" data-asked="${o.id}" ${o.asked || o.status === 'enviado' ? 'checked' : ''}>${esc(o.supplier || 'Sin proveedor')} · pedido #${o.id}</label>`).join(''),
+    async d => {
+      const asked = [...d.querySelectorAll('[data-asked]:checked')].map(c => +c.dataset.asked);
+      // Se abre cuando este cuadro ya se cerró.
+      setTimeout(() => makeExcel(asked).catch(e => toast(e.message, true)));
+    }, 'Emitir Excel');
+}
+
 /* ---------- Archivos y fotos ---------- */
 async function showFile(name) {
   const {url} = await api(`/files/${encodeURIComponent(name)}/link`, {method: 'POST'});
@@ -202,7 +221,7 @@ const VIEWS = {
   proveedores: {title: 'Pedidos a proveedor', show: () => can('proveedor', 'recibir', 'facturas'), async html() {
     const [sups, orders] = await Promise.all([api('/suppliers'), api('/supplier-orders')]);
     DATA.sups = sups; DATA.orders = orders; DATA.lines = orders.flatMap(o => o.lines); DATA.reqs = [];
-    return `${can('proveedor') ? `<div class="card"><h3>Nuevo pedido vacío</h3>${supplierPicker(null)}${btn('empty-order', 'Crear', '', 'p')}
+    return `${can('proveedor') ? `<div class="card">${btn('excel', '📄 Emitir Excel de pedidos', '', 'g')}</div><div class="card"><h3>Nuevo pedido vacío</h3>${supplierPicker(null)}${btn('empty-order', 'Crear', '', 'p')}
       <div><small>Para armarlo con los faltantes, tildalos en la pestaña Faltantes.</small></div></div>` : ''}
       ${orders.map(o => {
         const sent = o.status !== 'pendiente';
@@ -394,7 +413,12 @@ const ACT = {
       d => api(`/requests/${l.id}/receive`, {body: {quantity: parseQty(fieldsOf(d).quantity)}}), 'Confirmar');
     return false;
   },
-  'so-status': el => (el.dataset.s !== 'recibido' || confirm('¿Llegó todo el pedido?')) ? api(`/supplier-orders/${el.dataset.id}/status?status=${el.dataset.s}`, {method: 'POST'}) : false,
+  excel: async () => { await emitExcel(); return false; },
+  'so-status': async el => {
+    if (el.dataset.s === 'recibido' && !confirm('¿Llegó todo el pedido?')) return false;
+    const r = await api(`/supplier-orders/${el.dataset.id}/status?status=${el.dataset.s}`, {method: 'POST'});
+    if (el.dataset.s === 'enviado' && !r.queued) setTimeout(() => emitExcel().catch(e => toast(e.message, true)), 300);
+  },
   'so-del': el => {
     dialog('Eliminar pedido', `<label><input type="checkbox" name="keep" checked>Devolver los productos a “Para pedir al proveedor”</label>`,
       d => api(`/supplier-orders/${el.dataset.id}?keep=${fieldsOf(d).keep}`, {method: 'DELETE'}), 'Eliminar');

@@ -87,6 +87,24 @@ with client("127.0.0.1") as C:
     one_=C.post("/api/requests",headers=op,json={"description":"Offline"}).json(); two=C.post("/api/requests",headers=op,json={"description":"Offline"}).json()
     ok(one_==two and [r["description"] for r in G("/requests")].count("Offline")==1,"reenvio sin conexion no duplica")
     ok(lan.post("/api/requests",headers={"X-App":"1","X-Op-Id":"abc123"},json={"description":"y"}).status_code==401,"reenvio exige sesion")
+    # Excel de pedidos a proveedores
+    import io, openpyxl
+    def excel(asked=None):
+        r=P("/supplier-excel",json={"asked":asked}).json()
+        return [x for x in openpyxl.load_workbook(io.BytesIO(C.get(r["url"]).content)).active.iter_rows(min_row=3,values_only=True)]
+    sup=P("/suppliers",json={"name":"=Electro"}).json()["id"]
+    e1=P("/requests",json={"description":"Llave","quantity":4,"route":"proveedor"}).json()["id"]
+    P("/supplier-orders",json={"request_ids":[e1],"supplier_id":sup})
+    first=excel(); row=[x for x in first if x[2]=="Llave"][0]
+    ok(row[0]=="=Electro" and row[5]==4 and row[7]=="NO","excel con proveedor y cantidad")
+    info=G("/supplier-excel"); ok(all(o["printed"] for o in info),"recuerda lo ya emitido")
+    mine=[o["id"] for o in info if o["supplier"]=="=Electro"]
+    sup2=P("/suppliers",json={"name":"Otro"}).json()["id"]
+    e2=P("/requests",json={"description":"Caño","route":"proveedor"}).json()["id"]
+    P("/supplier-orders",json={"request_ids":[e2],"supplier_id":sup2})
+    second={x[2]:x[7] for x in excel(mine)}
+    ok(second["Llave"]=="SÍ" and second["Caño"]=="NO","marca lo ya pedido y suma el proveedor nuevo")
+    ok({x[2]:x[7] for x in excel()}["Llave"]=="SÍ","la marca se conserva")
     # pedidos de clientes
     cid=P("/customers",json={"name":"ACME","customer_number":"10","kind":"sociedad"}).json()["id"]
     ok(P(f"/customers/{cid}/subclients",json={"name":"Obra"}).status_code==200 and G("/customers")[0]["subclients"],"subcliente por cliente")

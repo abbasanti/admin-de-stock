@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE TABLE IF NOT EXISTS supplier_orders (
   id INTEGER PRIMARY KEY, supplier_id INTEGER REFERENCES suppliers(id),
   status TEXT NOT NULL DEFAULT 'pendiente' CHECK (status IN ('pendiente','enviado','recibido','anulado')),
-  notes TEXT, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT);
+  notes TEXT, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT,
+  -- printed: ya salió en un Excel; asked: ya se le pidió al proveedor.
+  printed INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS requests (
   id INTEGER PRIMARY KEY, description TEXT NOT NULL, brand TEXT, specs TEXT, quantity INTEGER,
   status TEXT NOT NULL CHECK (status IN ('pendiente_local','resuelto_local','pendiente_deposito','resuelto_deposito','pendiente_proveedor','en_pedido','recibido','anulado','rechazado')),
